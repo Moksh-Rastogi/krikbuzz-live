@@ -1,0 +1,155 @@
+# Krikbuzz Live — Project Context
+
+## Overview
+
+Initial full-stack foundation for `krikbuzz-live`, consisting of a Next.js (TypeScript) frontend in `client/` and a modular Node.js/Express/Mongoose backend in `server/`.
+
+## Project Structure
+
+```text
+krikbuzz-live/
+├── client/
+│   ├── src/
+│   │   ├── app/
+│   │   │   ├── favicon.ico
+│   │   │   ├── globals.css
+│   │   │   ├── layout.tsx
+│   │   │   └── page.tsx
+│   │   ├── components/
+│   │   └── services/
+│   ├── eslint.config.mjs
+│   ├── next.config.ts
+│   ├── package.json
+│   └── tsconfig.json
+├── server/
+│   ├── src/
+│   │   ├── config/
+│   │   │   └── db.js
+│   │   ├── controllers/
+│   │   │   ├── authController.js
+│   │   │   ├── health.controller.js
+│   │   │   └── matchController.js
+│   │   ├── middleware/
+│   │   │   └── authMiddleware.js
+│   │   ├── models/
+│   │   │   ├── Ball.js
+│   │   │   ├── Match.js
+│   │   │   └── User.js
+│   │   ├── routes/
+│   │   │   ├── authRoutes.js
+│   │   │   ├── health.routes.js
+│   │   │   └── matchRoutes.js
+│   │   ├── scripts/
+│   │   │   └── seedAdmin.js
+│   │   ├── services/
+│   │   │   ├── matchService.js
+│   │   │   └── scoreboardService.js
+│   │   ├── simulator/
+│   │   │   ├── ballGenerator.js
+│   │   │   └── demoSimulator.js
+│   │   ├── utils/
+│   │   ├── app.js
+│   │   └── server.js
+│   ├── .env
+│   ├── .gitignore
+│   └── package.json
+├── PROJECT_CONTEXT.md
+└── README.md
+```
+
+## Tech Stack (verified installed versions)
+
+- **Client**: Next.js `16.5.3` (Turbopack, App Router), React `19.3.1`, TypeScript `^5`, Tailwind CSS `4.3.3` (`@tailwindcss/turbopack`), ESLint `^10`
+- **Server**: Node.js `v24.16.0` (CommonJS), Express `5.3.0`, Mongoose `9.13.6`, `dotenv` `18.0.10`, `cors` `2.8.6`, `cookie-parser` `^1.4.7`, `bcryptjs` `^3.0.3`, `jsonwebtoken` `^9.0.3`, `nodemon` `^3.1.14`
+
+## Implementation Status
+
+### Completed
+
+- **Client (`client/`)** — Preserved existing Next.js + TypeScript + Tailwind CSS + ESLint configuration (`tsconfig.json`, `next.config.ts`, `src/app/`). Modular folders `src/components/` and `src/services/` are in place.
+- **Server (`server/`)**:
+  - Updated `server/package.json` (`main: "src/server.js"`, added `start` and `dev` scripts).
+  - Populated `server/.env` with `PORT`, `MONGO_URI` (MongoDB Atlas connection string, credentials kept out of docs/git), `CLIENT_URL`, and `NODE_ENV` (gitignored by `server/.gitignore`).
+  - Configured `dotenv` in `server/src/server.js` using an explicit path to `server/.env`.
+  - Implemented MongoDB connection helper in `server/src/config/db.js` using Mongoose (`connectDB`), with a fallback to public DNS (`8.8.8.8`, `1.1.1.1`) if Node's default resolver throws a `querySrv` `ECONNREFUSED`/`ETIMEOUT` error, and graceful error logging when MongoDB is unavailable.
+  - Configured Express 5 app in `server/src/app.js` with `cors`, `express.json()`, `express.urlencoded()`, `cookie-parser`, 404 handler, and error handler.
+  - Implemented `GET /api/health` (`server/src/routes/health.routes.js` → `server/src/controllers/health.controller.js`) returning HTTP `200` with exact JSON body `{"status":"ok"}`.
+  - **Authentication module**:
+    - Added `JWT_SECRET` (cryptographically generated) and `JWT_EXPIRES_IN=7d` to `server/.env`.
+    - Increased Mongoose `serverSelectionTimeoutMS` to `10000` in `server/src/config/db.js` for reliable cold Atlas connections.
+    - Created `server/src/models/User.js` (`name`, `email` unique+lowercase, `password` hashed via `bcryptjs` with `select: false` and `toJSON` redaction, `role` enum `fan`/`admin` default `fan`, `timestamps: true`, `comparePassword`).
+    - Created `server/src/controllers/authController.js` (`signup` always forces `role: "fan"`, checks duplicates → `409`, validates inputs → `400`; `login` verifies bcrypt password, signs JWT with `{ id, role }`, returns `{ token, user: { name, email, role } }`).
+    - Created `server/src/routes/authRoutes.js` and mounted under `/api/auth` in `server/src/app.js` (`POST /api/auth/signup`, `POST /api/auth/login`).
+    - Created `server/src/middleware/authMiddleware.js` (`protect` verifies `Authorization: Bearer <token>` and loads user from DB without password; `adminOnly` enforces `req.user.role === "admin"` returning `403` otherwise).
+    - Created `server/src/scripts/seedAdmin.js` reading `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and optional `ADMIN_NAME` from env vars (idempotent, never hardcodes credentials, refuses to escalate existing non-admin accounts) and added `"seed:admin"` script in `server/package.json`.
+  - **Match & Ball models + Demo Match initialization**:
+    - Created `server/src/models/Match.js` with string `_id` (demo match uses `_id: "demo"`), `title`, `format` (`T20`/`ODI`/`TEST`/`CUSTOM`), `oversPerInnings`, `teams` (`teamA`, `teamB` with `name`/`shortName`), `status` (`upcoming`/`live`/`paused`/`completed`), `currentInnings` (`1`/`2`), `battingTeam`, `bowlingTeam`, `score` (`runs`, `wickets`, `legalBalls`), `target`, `result`, `timestamps: true`, and `toJSON` stripping `__v`.
+    - Created `server/src/models/Ball.js` with `matchId` (ref `Match`), `innings` (`1`/`2`), `seq` (positive integer), `over`, `ball` (`0`–`6`), `runs`, `extras`, `extraType` (`none`/`wide`/`no_ball`/`bye`/`leg_bye`/`penalty`), `isLegal`, `wicket` (`isWicket`, `kind`, `playerOut`, `fielder`), `commentary`, `timestamps: true`, `toJSON` stripping `__v`, `pre("validate")` consistency checks (auto-sets `isLegal = false` when `wide`/`no_ball` omits it; rejects `isLegal: true` for `wide`/`no_ball`, `extras > 0` for `none`, and non-`"none"` wicket kind when `isWicket: false`), and unique compound index `uniq_match_innings_seq` on `{ matchId: 1, innings: 1, seq: 1 }`.
+    - Created `server/src/services/matchService.js` exporting `DEMO_MATCH_ID` (`"demo"`), `DEFAULT_DEMO_MATCH`, and idempotent `initDemoMatch()` using atomic `findOneAndUpdate` with `$setOnInsert` upsert (handling `E11000` race fallback) so existing match state is never overwritten.
+    - Wired `initDemoMatch()` in `server/src/server.js` to run on startup after `connectDB()` succeeds (wrapped in `try/catch`).
+  - **Always-live demo cricket simulator (no Socket.IO yet)**:
+    - Created `server/src/services/scoreboardService.js` exporting `formatOvers`, `calculateRunRate`, `calculateInningsScore`, and `calculateMatchScoreboard` — computes runs, wickets, legal balls, overs, run rate, extras, wides, no-balls, fours, sixes, `lastSeq`, and `totalDeliveries` directly from persisted `Ball` documents via MongoDB aggregation.
+    - Created `server/src/simulator/ballGenerator.js` generating weighted realistic deliveries (dots, 1/2/3/4/6, wides, no-balls with optional bat runs, and wickets with kind/playerOut/fielder and commentary).
+    - Created `server/src/simulator/demoSimulator.js` singleton simulator for match ID `"demo"`:
+      - Default cadence `2500ms` (`SIMULATOR_INTERVAL_MS` supported, capped at `3000ms` for env override) using drift-compensated self-scheduling `setTimeout` so ticks never overlap and deliver ≥1 ball every 3 seconds.
+      - Duplicate-instance guard (`state.isRunning`), overlap guard (`state.isTicking`), safe error handling, and `E11000` concurrent-write skip recovery.
+      - Reads `lastSeq`, `legalBalls`, `wickets`, and `runs` from persisted `Ball` docs before generating each ball, persists via `Ball.create()`, recalculates scoreboard strictly from persisted balls, and updates `Match.score`.
+      - Automatically starts innings 2 (swapping teams and setting `target = inn1Runs + 1`) after 10 wickets or `oversPerInnings * 6` legal balls.
+      - Marks match `"completed"` with result when innings 2 ends (10 wickets, overs exhausted, or target chased), then cleanly resets `"demo"` balls and restarts innings 1 on the next tick so the simulator runs indefinitely.
+    - Wired `startDemoSimulator()` into `server/src/server.js` after `initDemoMatch()` succeeds, with graceful `SIGINT`/`SIGTERM` shutdown calling `stopDemoSimulator()`.
+  - **Matches REST APIs**:
+    - Extended `server/src/services/scoreboardService.js` with `calculateAllMatchesScoreMap(matchIds)` (single grouped aggregation across matches) and `attachDerivedScore(matchDoc, inningsMap)` so all match scores and innings summaries are derived strictly from persisted `Ball` documents.
+    - Refactored `server/src/simulator/demoSimulator.js` to extract reusable `simulateNextDelivery(matchId, { deliveryFn, allowReset, waitForLock, lockWaitTimeoutMs })` coordinated by a per-match FIFO async mutex (`withMatchLock`):
+      - Manual `POST /api/matches/:id/simulate` requests queue in FIFO order (`waitForLock: true`, default `15000ms` wait timeout) so admins can safely trigger deliveries while the auto-simulator runs (returning `201` with zero race conditions or sequence conflicts).
+      - Automatic `runSimulationTick()` uses `waitForLock: false` so background timer ticks skip cleanly when a manual delivery or tick is already running rather than piling up.
+      - Reduced lock hold time by reading `Match.findById` first (falling back to `initDemoMatch()` only if `"demo"` is missing), caching `inn1Score` to eliminate a duplicate aggregation on match completion, and running `Match.findByIdAndUpdate` in parallel with the other-innings aggregation.
+      - Returns `404` if match missing and `409` for completed non-demo matches (while `"demo"` keeps resetting indefinitely) or lock-wait timeout.
+    - Created `server/src/controllers/matchController.js`:
+      - `GET /api/matches` → returns `{ matches: [...] }` with `score` (`runs`, `wickets`, `legalBalls`, `overs`, `runRate`, `extras`, `lastSeq`) and `innings` (`1`, `2`) derived strictly from `Ball` records.
+      - `GET /api/matches/:id/balls?since=:seq` → validates `since` (defaults to `0`, rejects non-integers/negatives with `400`) and optional `innings` (`1`/`2`), checks match exists (`404`), and returns exact `{ balls: [...] }` containing every stored ball with `seq > since` sorted ascending (`{ seq: 1, innings: 1 }`).
+      - `POST /api/matches/:id/simulate` → simulates and persists the next delivery for `:id`, recalculates derived score from `Ball` records, and returns `201` `{ message, ball, score, match, transitioned }`.
+    - Created `server/src/routes/matchRoutes.js` protecting `POST /:id/simulate` with `protect` and `adminOnly`, and mounted at `/api/matches` in `server/src/app.js`.
+- **Dependencies**: All required client and server dependencies were already installed; no additional packages were needed.
+
+### Verification Results
+
+- `server`:
+  - Started via `node src/server.js` on `http://localhost:5000`.
+  - `dotenv` loaded all 4 variables from `server/.env`.
+  - `GET /api/health` → HTTP `200`, body `{"status":"ok"}`.
+  - `GET /api/nonexistent` → HTTP `404`.
+  - MongoDB Atlas connected successfully: `ac-wi9pezt-shard-00-02.vefk3sc.mongodb.net/krikbuzz-live` (using the `querySrv` DNS fallback because Node's default resolver on this machine returned `[ '127.0.0.1' ]`).
+  - Authentication suite (14/14 passed against live MongoDB Atlas, with isolated test routes for `protect`/`adminOnly` and full DB cleanup): valid signup (`201`, `role: "fan"`, bcrypt hash verified), duplicate email case-insensitive (`409`), missing/invalid fields (`400`), `role: "admin"` spoof ignored (`201`, stored as `"fan"`), valid login (`200`, exact `{ token, user }` response, JWT contains `id` and `role`), wrong password/unknown user (`401`), missing/malformed/invalid/expired tokens (`401`), valid fan on protected route (`200`, no password), fan on admin route (`403`, ignores forged headers), seed script missing env/create/idempotent/no-escalation checks, and admin login accessing admin route (`200`).
+  - Match & Ball suite (11/11 passed against live MongoDB Atlas, temporary test records cleaned up; clean `_id: "demo"` match left initialized): verified unique compound index `uniq_match_innings_seq` on `{ matchId: 1, innings: 1, seq: 1 }`, demo match creation with `_id: "demo"` and defaults, idempotency (does not overwrite mutated state, count=1), concurrent `initDemoMatch()` calls, `Match` schema validation, `Ball` creation (legal + wicket), `wide` auto-deriving `isLegal: false`, duplicate `(matchId, innings, seq)` rejected with MongoDB error `11000`, same `seq` allowed across different innings/matches, `Ball` validation constraints (wide+`isLegal: true`, `none`+`extras > 0`, `isWicket: false`+non-`"none"` kind, `seq: 0`), and `server.js` startup smoke test (`Demo match ready: demo` + `GET /api/health` returning `200 {"status":"ok"}`).
+  - Demo Simulator suite (7/7 passed against live MongoDB Atlas): ball generator variety (legal, wide, no-ball, wicket), legal/wide/no-ball/over-rollover (`0.6` → `1.0` → `1.1`) & aggregation-based scoreboard accuracy (`17/0` in `1.1` ov, `seq=9`, `extras=2`), 10-wicket innings transition (`target=18`, `AUS` batting, `inn2 seq=1`), target chase completion (`AUS won by 10 wickets`) and indefinite cycle reset (`inn1 seq=1`), error safety & `isTicking` recovery after thrown error, duplicate-instance guard & live `2.5s` cadence (`3` balls added in `6.2s`, `seq 1..5`, DB score match), and `server.js` startup smoke test (`Demo simulator started` + `GET /api/health` returning `200 {"status":"ok"}`).
+  - Matches API suite (15/15 passed against live MongoDB Atlas, all temp data cleaned up): `/api/health` regression, `POST /simulate` auth guards (no token `401`, invalid token `401`, fan token w/ spoofed header `403`, missing match `404`, completed non-demo `409`), `GET /api/matches` ignoring corrupted stored scores (`999/9`, `777/8`) and deriving exact scores from persisted `Ball` documents, `POST /simulate` with admin token (`201`, `seq 1..4`, matching derived scores), `GET /api/matches/:id/balls` replay (no `since`, `?since=0`, `?since=2`, `?since=4`, `?since=999` → exact `{ balls: [] }`, multi-innings ascending `seq`, `?innings=2` filter, invalid query `400`, missing match `404`), and `runSimulationTick` regression check on `demo`.
+  - Full Backend Audit suite (12/12 passed against live MongoDB Atlas after fixes): verified required + admin seed env keys present, MongoDB Atlas connection and unique indexes (`users.email`, `balls.matchId+innings+seq`), 1 existing admin user in Atlas, live `demo` match integrity (`seq 1..7`, synced score), `GET /api/health` `200 {"status":"ok"}`, malformed JSON → `400` (fixed), signup/bcrypt/whitespace-password (`400`, fixed)/duplicate (`409`)/role-spoof (`fan`), login/JWT claims (`id`, `role`, `exp`), `POST /simulate` guards including non-ObjectId JWT → `401` (fixed), legal-ball/wide/no-ball/over-rollover/10-wicket transition, ball replay API + `?since` overflow → `400` (fixed), continuous simulator `2.5s` cadence (`3` balls in `6s`) + duplicate guard, and `server.js` full startup smoke test.
+  - Auto + Manual Concurrency suite (4/4 passed against live MongoDB Atlas): verified auth/RBAC guards preserved (`401`/`401`/`403`), `withMatchLock` FIFO ordering/non-blocking skip/error recovery/timeout safety (`["1-start","1-end","2-err","3-start","3-end"]`), live auto-simulator (`1500ms` interval) + 3 consecutive manual + 4 concurrent burst manual `POST /api/matches/demo/simulate` requests all returned `201` (auto tick cleanly logged skip on overlap) with strictly contiguous `seq` (`inn1=95`, `inn2=12`) and synced derived score (`17/2`, `2.0`), and completed non-demo match still returned `409`.
+- `client`:
+  - `npx tsc --noEmit` → passed.
+  - `npm run lint` → passed.
+  - `next dev --port 3000` → started and served `GET /` with HTTP `200` and valid HTML (`<!DOCTYPE html>`).
+  - `next build` → blocked only in the offline sandbox because `src/app/layout.tsx` imports `Geist` and `Geist_Mono` from `next/font/google` (`fonts.googleapis.com` unreachable offline). Run `npm run build` with internet access to complete a production build.
+
+## Running Locally
+
+### Server
+
+```bash
+cd server
+npm run dev   # or: npm start
+```
+
+Ensure `MONGO_URI` is configured in `server/.env` (currently set to the MongoDB Atlas `krikbuzz-live` database).
+
+### Client
+
+```bash
+cd client
+npm run dev
+```
+
+## Notes
+
+- A `.git` directory currently exists inside `client/` rather than at the `krikbuzz-live/` root (preserved as-is).
+- Remaining modular backend folder (`utils/`) and frontend folders (`components/`, `services/`) are ready for upcoming feature implementation.
