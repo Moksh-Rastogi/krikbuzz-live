@@ -151,5 +151,5 @@ npm run dev
 
 ## Notes
 
-- A `.git` directory currently exists inside `client/` rather than at the `krikbuzz-live/` root (preserved as-is).
+- Root git repository lives at `krikbuzz-live/` (nested `client/.git` was removed and `client/` was converted from a `160000` gitlink to normal tracked files).
 - Remaining modular backend folder (`utils/`) and frontend folders (`components/`, `services/`) are ready for upcoming feature implementation.
