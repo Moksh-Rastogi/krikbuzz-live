@@ -11,12 +11,23 @@ krikbuzz-live/
 ├── client/
 │   ├── src/
 │   │   ├── app/
+│   │   │   ├── matches/
+│   │   │   │   └── demo/
+│   │   │   │       └── page.tsx
 │   │   │   ├── favicon.ico
 │   │   │   ├── globals.css
 │   │   │   ├── layout.tsx
 │   │   │   └── page.tsx
 │   │   ├── components/
+│   │   │   ├── BallFeed.tsx
+│   │   │   ├── ConnectionBadge.tsx
+│   │   │   ├── LiveMatchView.tsx
+│   │   │   └── ScoreboardCard.tsx
 │   │   └── services/
+│   │       ├── matchApi.ts
+│   │       ├── matchSocket.ts
+│   │       ├── replayBuffer.ts
+│   │       └── types.ts
 │   ├── eslint.config.mjs
 │   ├── next.config.ts
 │   ├── package.json
@@ -64,14 +75,28 @@ krikbuzz-live/
 
 ## Tech Stack (verified installed versions)
 
-- **Client**: Next.js `16.5.3` (Turbopack, App Router), React `19.3.1`, TypeScript `^5`, Tailwind CSS `4.3.3` (`@tailwindcss/turbopack`), ESLint `^10`
+- **Client**: Next.js `16.5.3` (Turbopack, App Router), React `19.3.1`, TypeScript `^5`, Tailwind CSS `4.3.3` (`@tailwindcss/turbopack`), `socket.io-client`, ESLint `^10`
 - **Server**: Node.js `v24.16.0` (CommonJS), Express `5.3.0`, Mongoose `9.13.6`, `socket.io`, `socket.io-client` (dev), `dotenv` `18.0.10`, `cors` `2.8.6`, `cookie-parser` `^1.4.7`, `bcryptjs` `^3.0.3`, `jsonwebtoken` `^9.0.3`, `nodemon` `^3.1.14`
 
 ## Implementation Status
 
 ### Completed
 
-- **Client (`client/`)** — Preserved existing Next.js + TypeScript + Tailwind CSS + ESLint configuration (`tsconfig.json`, `next.config.ts`, `src/app/`). Modular folders `src/components/` and `src/services/` are in place.
+- **Client (`client/`)** — Implemented the mobile-first live match page for `demo` (no mock data; reads strictly from backend APIs and Socket.IO):
+  - Installed `socket.io-client` in `client/`.
+  - **Services (`client/src/services/`)**:
+    - `types.ts`: Strict TypeScript interfaces matching backend REST & Socket.IO contracts.
+    - `matchApi.ts`: Fetches `GET /api/matches` and `GET /api/matches/:id/balls?since=:seq&innings=:inn` (configurable via `NEXT_PUBLIC_API_URL`, defaults to `http://localhost:5000`).
+    - `replayBuffer.ts`: TypeScript port of the sequence-based live+replay coordinator (buffers live `ball` events during replay, merges and deduplicates by `(innings, seq)`, processes strictly ascending `seq > lastSeq`).
+    - `matchSocket.ts`: Socket.IO client wrapper (`path: "/ws"`, `query: { matchId, since, innings }`, refreshes `since` cursor before every reconnect attempt, emits non-blocking `ball:ack` latency telemetry, handles `ball:replay`, `ball:replay:complete`, and `ball:replay:error`).
+  - **Components (`client/src/components/`)**:
+    - `ConnectionBadge.tsx`: Crisp status badge for `Connecting`, `Live`, `Reconnecting`, `Disconnected`, and `Error`.
+    - `ScoreboardCard.tsx`: Mobile-first scoreboard displaying team names, match format/status, runs/wickets, overs, CRR, extras, seq, target/result context, 1st innings summary, and color-coded recent balls strip (last 12).
+    - `BallFeed.tsx`: Ball-by-ball commentary list with clear visual distinction for wickets (`W`), sixes (`6`), fours (`4`), extras (`WD`/`NB`), and ordinary deliveries, plus empty state.
+    - `LiveMatchView.tsx`: Orchestrates initial loading skeleton, REST snapshot bootstrap (`GET /api/matches` + `GET /api/matches/:id/balls?since=0`), Socket.IO live sync with replay buffering, manual Disconnect/Reconnect toggle for testing, error state with Retry, and indefinite demo cycle reset detection (`completed` → `live inn 1 seq 1`).
+  - **Routes (`client/src/app/`)**:
+    - `page.tsx` and `matches/demo/page.tsx` both render `<LiveMatchView matchId="demo" />`.
+    - Updated `layout.tsx` metadata (`Krikbuzz Live`) and `globals.css` theme tokens.
 - **Server (`server/`)**:
   - Updated `server/package.json` (`main: "src/server.js"`, added `start` and `dev` scripts).
   - Populated `server/.env` with `PORT`, `MONGO_URI` (MongoDB Atlas connection string, credentials kept out of docs/git), `CLIENT_URL`, and `NODE_ENV` (gitignored by `server/.gitignore`).
@@ -221,9 +246,11 @@ Optional overrides: `LOAD_TEST_CLIENTS=50 LOAD_TEST_BALLS=5 LOAD_TEST_INTERVAL_M
     - Cricket validation from persisted `Ball` docs: `18` total deliveries (`3` wides, `2` no-balls, `5` extras) → `13` legal balls, `33/1` in `2.1` ov, `runRate = 15.23`.
   - Post-Phase-2 50-client regression (`npm run test:ws`, **8/8 passed**): `50/50` connected in `218ms`, `250/250` delivered (`0` missing/dup/out-of-order), `broadcast -> client` `min=2ms`, `avg=5.47ms`, `p95=8ms`, `max=10ms` (`250/250` within `1000ms`), manual simulate broadcast reached `50/50` (`max=11ms`).
 - `client`:
-  - `npx tsc --noEmit` → passed.
-  - `npm run lint` → passed.
-  - `next dev --port 3000` → started and served `GET /` with HTTP `200` and valid HTML (`<!DOCTYPE html>`).
+  - `npx tsc --noEmit` → passed (0 errors).
+  - `npm run lint` → passed (0 errors, 0 warnings).
+  - `next dev --port 3000` (running alongside backend `:5000`) → `GET /` returned HTTP `200` (`288ms`) and `GET /matches/demo` returned HTTP `200` (`44ms`) with SSR HTML containing `Krikbuzz Live`.
+  - Live integration check against running `:3000` + `:5000` (`4/4` passed): verified CORS (`access-control-allow-origin: http://localhost:3000`), live REST snapshot (`inn=1`, `96/1 (9.5)`, `lastSeq=63`), two simultaneous Socket.IO clients receiving identical live updates (`tab1 lastSeq=66`, `tab2 lastSeq=66`, `dups=0`), disconnect of client 1 while client 2 advanced to `68`, and reconnect recovery (`replayed=[67, 68]`, contiguous `1..68`).
+  - **Not verified visually (blocked)**: Automated Chrome browser inspection (two-tab visual rendering, clicking Disconnect/Reconnect buttons, `375×812` mobile overflow check) was blocked because Chrome remote debugging (`DevToolsActivePort`) was not enabled on this machine.
   - `next build` → blocked only in the offline sandbox because `src/app/layout.tsx` imports `Geist` and `Geist_Mono` from `next/font/google` (`fonts.googleapis.com` unreachable offline). Run `npm run build` with internet access to complete a production build.
 
 ## Running Locally
@@ -253,6 +280,7 @@ npm run dev
   - Single-server in-memory Socket.IO adapter (no Redis); horizontal multi-instance scaling would require `@socket.io/redis-adapter` and distributed locking.
   - When replaying via `since` across an innings transition (`seq` resets per innings), clients should include `innings=1|2` to avoid mixing innings 1 and innings 2 deliveries.
 - **Remaining Work**:
-  - Frontend implementation in `client/` (auth UI, live scoreboard, commentary feed, Socket.IO client integrating the `createReplayProcessor` state machine with automatic reconnect replay, and admin simulate controls).
+  - Enable Chrome remote debugging (or inspect manually at `http://localhost:3000` and `http://localhost:3000/matches/demo`) to complete visual two-tab UI and `375×812` mobile responsive verification.
+  - Auth UI (signup/login) and admin simulation control panel in `client/` (using existing `/api/auth/*` and `POST /api/matches/:id/simulate`).
   - Optional future production hardening: Redis Socket.IO adapter + distributed lock for multi-instance scaling, and WAN/mobile load testing.
-- Remaining modular backend folder (`utils/`) and frontend folders (`components/`, `services/`) are ready for upcoming feature implementation.
+- Remaining modular backend folder (`utils/`) is ready for upcoming feature implementation.
