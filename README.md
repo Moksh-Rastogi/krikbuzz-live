@@ -1,12 +1,12 @@
 # Krikbuzz Live
 
-Full-stack live cricket scoring and ball-by-ball replay platform built with **Next.js (TypeScript)** and **Node.js / Express / MongoDB (Mongoose)**.
+Full-stack live cricket scoring and ball-by-ball replay platform built with **Next.js (TypeScript)**, **Node.js / Express / MongoDB (Mongoose)**, and **Socket.IO**.
 
 ---
 
-## Day 1 Progress Summary
+## Progress Summary
 
-### Completed
+### Completed — Day 1 (Backend Foundation & Simulator)
 - **Project Scaffold & Modular Architecture**: Set up `client/` (Next.js App Router, TypeScript, Tailwind CSS) and `server/` (Express 5, Mongoose 9, CommonJS) with modular folders.
 - **Database & Configuration**:
   - Configured `dotenv` and connected **MongoDB Atlas** via Mongoose ([server/src/config/db.js](server/src/config/db.js)) with an automatic public DNS (`8.8.8.8`, `1.1.1.1`) fallback for local `querySrv` DNS issues.
@@ -31,13 +31,33 @@ Full-stack live cricket scoring and ball-by-ball replay platform built with **Ne
   - `GET /api/matches/:id/balls?since=:seq` — replays stored balls with `seq > since` in ascending order (`{ balls: [...] }`), supporting optional `?innings=1|2`.
   - `POST /api/matches/:id/simulate` — admin-only manual delivery trigger returning `201` with `{ message, ball, score, match, transitioned }`.
 - **Concurrency & Hardening**:
-  - Replaced fail-fast lock with a per-match FIFO async mutex (`withMatchLock`) so admin manual simulation queues cleanly alongside the live auto-simulator instead of returning `409` (background ticks skip cleanly if busy).
+  - Per-match FIFO async mutex (`withMatchLock`) so admin manual simulation queues cleanly alongside the live auto-simulator instead of returning `409` (background ticks skip cleanly if busy).
   - Fixed edge cases: malformed JSON → `400`, non-ObjectId JWT → `401`, whitespace-only password → `400`, `?since=` integer overflow → `400`, and safe server error handling.
 - **Git Cleanup**: Removed nested `client/.git` repository and converted `client/` from an embedded gitlink (`160000`) into normal tracked files.
 
-### Upcoming
-- WebSockets / Socket.IO real-time broadcasting
-- Frontend UI, live scoreboard, commentary feed, and authentication in `client/`
+### Completed — Day 2 (Realtime Engine, Reconnect Replay & Live Frontend)
+- **Socket.IO Realtime Engine (`/ws`)**:
+  - Attached Socket.IO to the Express HTTP server (`http.createServer(app)`) at path `/ws` with CORS configured from `CLIENT_URL`.
+  - Match-specific rooms (`match:<matchId>`, e.g., `match:demo`) with handshake validation for `matchId`, `since`, and optional `innings` (`1`/`2`).
+  - Integrated with `demoSimulator.js` via `setBallBroadcastHandler` so every ball (automatic or manual admin trigger) is persisted in MongoDB **strictly before** a single non-blocking room broadcast.
+  - Lightweight `ball` payload (`~544B`) with `generatedAt`, `persistedAt`, and `broadcastAt` timestamps, plus non-blocking `ball:ack` latency telemetry (rolling 100-event window).
+  - Performance optimizations: zero DB queries on live broadcast path, `5s` TTL cache + in-flight dedup for `Match.exists`, in-flight dedup for identical replay queries, `perMessageDeflate: false`, and `serveClient: false`.
+  - Added reproducible 50-client load test script (`npm run test:ws`).
+- **Sequence-Based Reconnect Replay**:
+  - Joins the match room before querying MongoDB replay so mid-replay live balls are never lost.
+  - Emits `ball:replay` (`{ matchId, since, innings, balls, count, lastSeq, replayComplete: true }`) followed by `ball:replay:complete` (or `ball:replay:error` on DB failure), sorted `{ innings: 1, seq: 1 }`.
+  - Reusable `createReplayProcessor` state machine ([server/src/realtime/replayBuffer.js](server/src/realtime/replayBuffer.js) & [client/src/services/replayBuffer.ts](client/src/services/replayBuffer.ts)) buffers live `ball` events during replay, merges & deduplicates by `(innings, seq)`, and processes strictly ascending `seq > lastProcessedSeq`.
+  - Added comprehensive replay & cricket validation suite (`npm run test:replay`).
+- **Mobile-First Live Match Frontend (`client/`)**:
+  - Installed `socket.io-client` and built typed service layer (`types.ts`, `matchApi.ts`, `replayBuffer.ts`, `matchSocket.ts`) using live backend APIs and Socket.IO `/ws` (zero mock data).
+  - Built responsive components: `ConnectionBadge`, `ScoreboardCard` (teams, runs/wickets, overs, CRR, extras, seq, target/result, recent balls strip), `BallFeed` (clear styling for wickets, sixes, fours, extras, and ordinary balls), and `LiveMatchView` (loading, live, disconnected, reconnecting, empty history, error/retry states, manual Disconnect/Reconnect toggle, and indefinite demo cycle reset handling).
+  - Exposed on both `/` ([client/src/app/page.tsx](client/src/app/page.tsx)) and `/matches/demo` ([client/src/app/matches/demo/page.tsx](client/src/app/matches/demo/page.tsx)).
+
+### Remaining / Upcoming
+- Visual browser verification (two-tab UI rendering, Disconnect/Reconnect clicks, `375×812` mobile viewport)
+- Frontend authentication UI (signup/login) and admin simulation control panel
+- Production `next build` with internet access (for `next/font/google`)
+- Optional future scaling: Redis Socket.IO adapter + distributed locking for multi-instance deployment
 
 ---
 
@@ -48,8 +68,20 @@ krikbuzz-live/
 ├── client/
 │   ├── src/
 │   │   ├── app/
+│   │   │   ├── matches/demo/page.tsx
+│   │   │   ├── globals.css
+│   │   │   ├── layout.tsx
+│   │   │   └── page.tsx
 │   │   ├── components/
+│   │   │   ├── BallFeed.tsx
+│   │   │   ├── ConnectionBadge.tsx
+│   │   │   ├── LiveMatchView.tsx
+│   │   │   └── ScoreboardCard.tsx
 │   │   └── services/
+│   │       ├── matchApi.ts
+│   │       ├── matchSocket.ts
+│   │       ├── replayBuffer.ts
+│   │       └── types.ts
 │   ├── next.config.ts
 │   ├── package.json
 │   └── tsconfig.json
@@ -67,12 +99,17 @@ krikbuzz-live/
 │   │   │   ├── Ball.js
 │   │   │   ├── Match.js
 │   │   │   └── User.js
+│   │   ├── realtime/
+│   │   │   ├── replayBuffer.js
+│   │   │   └── socketServer.js
 │   │   ├── routes/
 │   │   │   ├── authRoutes.js
 │   │   │   ├── health.routes.js
 │   │   │   └── matchRoutes.js
 │   │   ├── scripts/
-│   │   │   └── seedAdmin.js
+│   │   │   ├── loadTestSocket.js
+│   │   │   ├── seedAdmin.js
+│   │   │   └── testReplay.js
 │   │   ├── services/
 │   │   │   ├── matchService.js
 │   │   │   └── scoreboardService.js
@@ -111,7 +148,7 @@ ADMIN_EMAIL=admin@example.com
 ADMIN_PASSWORD=your_strong_admin_password
 ```
 
-*(Optional: `SIMULATOR_INTERVAL_MS` to customize the demo simulator interval, capped at `3000`ms.)*
+*(Optional: `SIMULATOR_INTERVAL_MS` to customize the demo simulator interval, capped at `3000`ms. Frontend defaults to `http://localhost:5000`, override with `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` in `client/.env.local` if needed.)*
 
 ### 2. Run the Backend (`server/`)
 
@@ -123,7 +160,7 @@ npm run dev          # development (nodemon src/server.js)
 # or: npm start      # production (node src/server.js)
 ```
 
-Server runs on `http://localhost:5000`. On startup it connects to MongoDB, ensures the `demo` match exists, and starts the live demo simulator.
+Server runs on `http://localhost:5000` with Socket.IO at path `/ws`. On startup it connects to MongoDB, ensures the `demo` match exists, and starts the live demo simulator.
 
 ### 3. Run the Frontend (`client/`)
 
@@ -133,11 +170,13 @@ npm install
 npm run dev
 ```
 
-Frontend runs on `http://localhost:3000`.
+Open `http://localhost:3000` or `http://localhost:3000/matches/demo`.
 
 ---
 
-## API Reference
+## API & Realtime Reference
+
+### REST Endpoints
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
@@ -148,17 +187,43 @@ Frontend runs on `http://localhost:3000`.
 | `GET` | `/api/matches/:id/balls?since=:seq` | Public | Replays stored balls with `seq > since` ascending (`{ balls: [...] }`; optional `&innings=1\|2`) |
 | `POST` | `/api/matches/:id/simulate` | Bearer JWT + `admin` | Triggers next delivery and returns `201` `{ message, ball, score, match, transitioned }` |
 
+### Socket.IO Events (`path: "/ws"`)
+
+- **Connect query params**: `matchId` (required, e.g. `demo`), `since` (optional non-negative integer), `innings` (optional `1`/`2`).
+- **Room**: `match:<matchId>` (e.g., `match:demo`).
+- **Server → Client**:
+  - `ball` — lightweight live delivery + updated scoreboard snapshot + timestamps (`generatedAt`, `persistedAt`, `broadcastAt`).
+  - `ball:replay` — missed deliveries when `since` is supplied (`{ matchId, since, innings, balls, count, lastSeq, replayComplete: true }`).
+  - `ball:replay:complete` — explicit replay-complete signal.
+  - `ball:replay:error` — emitted if a replay DB query fails.
+- **Client → Server**:
+  - `ball:ack` — non-blocking delivery acknowledgement (`{ matchId, innings, seq, receivedAt }`) for server latency telemetry.
+
 ---
 
-## Verification (Day 1)
+## Verification & Load Testing
 
-All backend modules were tested against live MongoDB Atlas:
-- Authentication & RBAC suite: **14/14 passed**
-- `Match` & `Ball` models, unique index & idempotency suite: **11/11 passed**
-- Live demo simulator suite: **7/7 passed**
-- Matches & replay API suite: **15/15 passed**
-- Full backend audit suite (post-fixes): **12/12 passed**
-- Auto + manual simulation concurrency suite: **4/4 passed** (all consecutive and concurrent burst manual calls returned `201` with contiguous `seq` numbers)
-- Client: `tsc --noEmit`, `eslint`, and `next dev` verified (production `next build` requires internet access for `next/font/google`)
+```bash
+cd server
+npm run test:replay   # sequence replay, race buffering & cricket scoring validation
+npm run test:ws       # 50 simultaneous Socket.IO clients load & latency test
+```
 
-See [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for detailed implementation notes and verification history.
+*(Stop any running server on port `5000` before running `npm run test:ws` so two simulators do not write to `demo` simultaneously.)*
+
+### Latest Results (against live MongoDB Atlas)
+- **Authentication & RBAC**: **14/14 passed**
+- **`Match` & `Ball` models, unique index & idempotency**: **11/11 passed**
+- **Demo simulator**: **7/7 passed**
+- **Matches & replay REST APIs**: **15/15 passed**
+- **Full backend audit (post-fixes)**: **12/12 passed**
+- **Auto + manual simulation concurrency**: **4/4 passed**
+- **Sequence-based reconnect replay & cricket validation (`npm run test:replay`)**: **7/7 passed** (`18` deliveries w/ `3` wides & `2` no-balls → `13` legal balls, `33/1` in `2.1` ov, `RR = 15.23`)
+- **50-client Socket.IO load & latency (`npm run test:ws`)**: **8/8 passed**
+  - `50/50` clients connected in `218ms`
+  - `250/250` deliveries received (`0` missing, `0` duplicates, `0` out-of-order, payload `544B`)
+  - `broadcast → client` latency (localhost): `min=2ms`, `avg=5.47ms`, `p95=8ms`, `max=10ms` (**`250/250` within `1000ms`**)
+  - Manual admin `POST /simulate` broadcast reached `50/50` clients (`max=11ms`)
+- **Frontend (`client/`)**: `tsc --noEmit` passed (`0` errors), `eslint` passed (`0` errors/warnings), `/` and `/matches/demo` verified returning HTTP `200` SSR HTML, live CORS + two-client sync + disconnect/reconnect recovery verified (`replayed=[67, 68]`, contiguous `1..68`).
+
+See [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for detailed architecture notes, payload schemas, known limitations, and full verification logs.
