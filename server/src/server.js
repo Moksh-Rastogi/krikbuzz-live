@@ -1,3 +1,4 @@
+const http = require("http");
 const path = require("path");
 const dotenv = require("dotenv");
 
@@ -6,11 +7,24 @@ dotenv.config({ path: path.resolve(__dirname, "../.env") });
 const app = require("./app");
 const connectDB = require("./config/db");
 const { initDemoMatch } = require("./services/matchService");
-const { startDemoSimulator, stopDemoSimulator } = require("./simulator/demoSimulator");
+const {
+  startDemoSimulator,
+  stopDemoSimulator,
+  setBallBroadcastHandler,
+} = require("./simulator/demoSimulator");
+const {
+  initSocketServer,
+  broadcastBall,
+  closeSocketServer,
+} = require("./realtime/socketServer");
 
 const PORT = Number(process.env.PORT) || 5000;
 
 const startServer = async () => {
+  const server = http.createServer(app);
+  initSocketServer(server);
+  setBallBroadcastHandler(broadcastBall);
+
   const connected = await connectDB();
 
   if (connected) {
@@ -26,8 +40,8 @@ const startServer = async () => {
     }
   }
 
-  const server = app.listen(PORT, () => {
-    console.log(`Server listening on http://localhost:${PORT}`);
+  server.listen(PORT, () => {
+    console.log(`Server listening on http://localhost:${PORT} (Socket.IO path: /ws)`);
   });
 
   server.on("error", (error) => {
@@ -35,8 +49,9 @@ const startServer = async () => {
     stopDemoSimulator();
   });
 
-  const shutdown = () => {
+  const shutdown = async () => {
     stopDemoSimulator();
+    await closeSocketServer();
     server.close(() => process.exit(0));
   };
 

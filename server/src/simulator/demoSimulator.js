@@ -8,6 +8,12 @@ const DEFAULT_INTERVAL_MS = 2500;
 const DEFAULT_LOCK_WAIT_TIMEOUT_MS = 15000;
 const MAX_WICKETS = 10;
 
+let ballBroadcastHandler = null;
+
+const setBallBroadcastHandler = (handler) => {
+  ballBroadcastHandler = typeof handler === "function" ? handler : null;
+};
+
 // Per-match FIFO async mutex: queues manual requests safely while background ticks skip if busy.
 const matchLocks = new Map();
 
@@ -197,6 +203,8 @@ const simulateNextDelivery = async (
       const nextSeq = inningsScore.lastSeq + 1;
       const prevLegalBalls = inningsScore.legalBalls;
 
+      const generatedAt = Date.now();
+
       const delivery = deliveryFn({
         battingTeam: match.battingTeam,
         bowlingTeam: match.bowlingTeam,
@@ -227,6 +235,8 @@ const simulateNextDelivery = async (
         },
         commentary: delivery.commentary || "",
       });
+
+      const persistedAt = Date.now();
 
       // Recalculate scoreboard strictly from persisted Ball documents.
       const updatedScore = await calculateInningsScore(matchId, currentInnings);
@@ -296,17 +306,37 @@ const simulateNextDelivery = async (
           : calculateInningsScore(matchId, 2),
       ]);
 
+      const transitioned = inningsNowOver
+        ? currentInnings === 1
+          ? "NEW_INNINGS"
+          : "MATCH_COMPLETED"
+        : null;
+
+      // Broadcast strictly AFTER both Ball and Match updates are persisted in MongoDB.
+      if (ballBroadcastHandler) {
+        try {
+          ballBroadcastHandler({
+            ball: savedBall.toJSON(),
+            inningsScore: updatedScore,
+            match: updatedMatch,
+            transitioned,
+            generatedAt,
+            persistedAt,
+          });
+        } catch (broadcastError) {
+          console.error(`Ball broadcast error: ${broadcastError.message}`);
+        }
+      }
+
       return {
         ball: savedBall,
         inningsScore: updatedScore,
         inningsScores: { 1: inn1Score, 2: inn2Score },
         overs: formatOvers(updatedScore.legalBalls),
         match: updatedMatch,
-        transitioned: inningsNowOver
-          ? currentInnings === 1
-            ? "NEW_INNINGS"
-            : "MATCH_COMPLETED"
-          : null,
+        transitioned,
+        generatedAt,
+        persistedAt,
       };
     },
     { wait: waitForLock, waitTimeoutMs: lockWaitTimeoutMs }
@@ -410,6 +440,7 @@ module.exports = {
   DEFAULT_INTERVAL_MS,
   DEFAULT_LOCK_WAIT_TIMEOUT_MS,
   MAX_WICKETS,
+  setBallBroadcastHandler,
   withMatchLock,
   simulateNextDelivery,
   startDemoSimulator,
