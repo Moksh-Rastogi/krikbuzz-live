@@ -11,6 +11,7 @@ import {
 import { createMatchSocket, type MatchSocketClient } from "@/services/matchSocket";
 import { createReplayProcessor, type ReplayBall } from "@/services/replayBuffer";
 import type {
+  BallCommentaryEvent,
   BallRecord,
   ChatMessage,
   ConnectionState,
@@ -20,6 +21,7 @@ import type {
   ReplayPayload,
 } from "@/services/types";
 import { useAuth } from "./AuthContext";
+import { AskMatchCard } from "./AskMatchCard";
 import { AuthModal } from "./AuthModal";
 import { BallFeed } from "./BallFeed";
 import { FanChatCard } from "./FanChatCard";
@@ -137,6 +139,24 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
         a.createdAt.localeCompare(b.createdAt)
       );
     });
+  }, []);
+
+  const applyBallCommentary = useCallback((event: BallCommentaryEvent) => {
+    const key = `${event.innings}:${event.seq}`;
+    const existing = ballsMapRef.current.get(key);
+    if (!existing) {
+      return;
+    }
+    const updated: BallRecord = {
+      ...existing,
+      commentary: event.commentary,
+    };
+    ballsMapRef.current.set(key, updated);
+    setBalls((prev) =>
+      prev.map((b) =>
+        b.innings === event.innings && b.seq === event.seq ? updated : b
+      )
+    );
   }, []);
 
   const handleRefreshChat = useCallback(() => {
@@ -460,6 +480,11 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
               appendUniqueChatMessage(chatMsg);
             }
           },
+          onBallCommentary: (event: BallCommentaryEvent) => {
+            if (!cancelled && event.matchId === matchId) {
+              applyBallCommentary(event);
+            }
+          },
         });
 
         socketClientRef.current = client;
@@ -484,7 +509,7 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
         socketClientRef.current = null;
       }
     };
-  }, [matchId, applyProcessedBall, appendUniqueChatMessage, retryCount]);
+  }, [matchId, applyProcessedBall, appendUniqueChatMessage, applyBallCommentary, retryCount]);
 
   const handleToggleConnection = () => {
     const client = socketClientRef.current;
@@ -648,6 +673,12 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
       />
 
       <BallFeed balls={currentInningsBalls} innings={match.currentInnings} />
+
+      <AskMatchCard
+        matchId={match._id}
+        teamAName={match.teams.teamA.name}
+        teamBName={match.teams.teamB.name}
+      />
 
       <FanChatCard
         matchId={matchId}

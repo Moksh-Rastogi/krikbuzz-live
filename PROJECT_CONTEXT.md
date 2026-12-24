@@ -19,6 +19,7 @@ krikbuzz-live/
 │   │   │   ├── layout.tsx
 │   │   │   └── page.tsx
 │   │   ├── components/
+│   │   │   ├── AskMatchCard.tsx
 │   │   │   ├── AuthContext.tsx
 │   │   │   ├── AuthModal.tsx
 │   │   │   ├── BallFeed.tsx
@@ -44,6 +45,7 @@ krikbuzz-live/
 │   │   ├── config/
 │   │   │   └── db.js
 │   │   ├── controllers/
+│   │   │   ├── askController.js
 │   │   │   ├── authController.js
 │   │   │   ├── chatController.js
 │   │   │   ├── health.controller.js
@@ -67,12 +69,18 @@ krikbuzz-live/
 │   │   ├── scripts/
 │   │   │   ├── loadTestSocket.js
 │   │   │   ├── seedAdmin.js
+│   │   │   ├── testAskMatch.js
 │   │   │   ├── testChat.js
+│   │   │   ├── testCommentary.js
+│   │   │   ├── testGemini.js
 │   │   │   ├── testLeaderboard.js
 │   │   │   ├── testPredictions.js
 │   │   │   └── testReplay.js
 │   │   ├── services/
+│   │   │   ├── aiCommentaryService.js
+│   │   │   ├── askMatchService.js
 │   │   │   ├── chatService.js
+│   │   │   ├── geminiService.js
 │   │   │   ├── matchService.js
 │   │   │   ├── moderationService.js
 │   │   │   ├── predictionService.js
@@ -94,7 +102,7 @@ krikbuzz-live/
 ## Tech Stack (verified installed versions)
 
 - **Client**: Next.js `16.5.3` (Turbopack, App Router), React `19.3.1`, TypeScript `^5`, Tailwind CSS `4.3.3` (`@tailwindcss/turbopack`), `socket.io-client`, ESLint `^10`
-- **Server**: Node.js `v24.16.0` (CommonJS), Express `5.3.0`, Mongoose `9.13.6`, `socket.io`, `socket.io-client` (dev), `dotenv` `18.0.10`, `cors` `2.8.6`, `cookie-parser` `^1.4.7`, `bcryptjs` `^3.0.3`, `jsonwebtoken` `^9.0.3`, `nodemon` `^3.1.14`
+- **Server**: Node.js `v24.16.0` (CommonJS), Express `5.3.0`, Mongoose `9.13.6`, `@google/genai` `^3.12.0`, `socket.io`, `socket.io-client` (dev), `dotenv` `18.0.10`, `cors` `2.8.6`, `cookie-parser` `^1.4.7`, `bcryptjs` `^3.0.3`, `jsonwebtoken` `^9.0.3`, `nodemon` `^3.1.14`
 
 ## Implementation Status
 
@@ -116,7 +124,8 @@ krikbuzz-live/
     - `PredictionPanel.tsx`: Fan over-prediction UI with all 5 states — **Open** (bucket selector `0–5`/`6–10`/`11+` + Submit button enabled only when selected), **Submitted** (locked pick + confirmation banner), **Locked** (*"Predictions are closed for this over"*, shows existing pick if any), **Completed** (actual runs, pick, `Correct`/`Adjacent`/`Incorrect` badge, `+10`/`+3`/`+0` pts), and **Not logged in** (login prompt). Automatically derives open/locked status from live `Ball` records (including wide/no-ball starts) and lets users switch between recent/current/next over.
     - `MyPredictionsCard.tsx`: Displays user's real prediction history (`GET /api/matches/:id/predictions/me`) with match name, innings/over, pick, actual runs (`—` when pending), points (`—` when pending), and status badge (`Pending`/`Correct`/`Adjacent`/`Incorrect`), plus unauthenticated, loading, empty, and error/retry states.
     - `FanChatCard.tsx`: Responsive live fan chat UI backed by `GET /api/matches/:id/chat`, `POST /api/matches/:id/chat`, and Socket.IO `chat:message` events on the existing `/ws` connection. Deduplicates by `_id` so sender POST + room broadcast never double-render; includes loading, unauthenticated login prompt, disconnected/reconnecting banner, empty, moderation (`422`), rate-limit (`429`), and error/retry states.
-    - `LiveMatchView.tsx`: Orchestrates initial loading skeleton, REST snapshot bootstrap (`GET /api/matches` + `GET /api/matches/:id/balls?since=0`), Socket.IO live sync with replay buffering, manual Disconnect/Reconnect toggle, header Sign In/Sign Out button, error/retry state, indefinite demo cycle reset detection, `<PredictionPanel />`, `<LeaderboardCard />`, `<MyPredictionsCard />`, `<BallFeed />`, and `<FanChatCard />`. Auto-refreshes both predictions and leaderboard when an over completes or match transitions (`ball.isLegal && ball.score.legalBalls % 6 === 0` or `ball.transitioned !== null`).
+    - `AskMatchCard.tsx`: Responsive "Ask the Match" Q&A card backed by `POST /api/matches/:id/ask` (`askMatchQuestion` in `services/matchApi.ts`, `AskMatchResponse` in `services/types.ts`). Includes quick-suggestion chips (`How many runs has <teamA> scored?`, `Has <teamB> batted yet?`, `What happened on the last ball?`), `maxLength=300` input, `Ask` button with double-submit guard, loading state, grounded answer display, and error state.
+    - `LiveMatchView.tsx`: Orchestrates initial loading skeleton, REST snapshot bootstrap (`GET /api/matches` + `GET /api/matches/:id/balls?since=0`), Socket.IO live sync with replay buffering, manual Disconnect/Reconnect toggle, header Sign In/Sign Out button, error/retry state, indefinite demo cycle reset detection, `<PredictionPanel />`, `<LeaderboardCard />`, `<MyPredictionsCard />`, `<BallFeed />`, `<AskMatchCard />`, and `<FanChatCard />`. Auto-refreshes both predictions and leaderboard when an over completes or match transitions (`ball.isLegal && ball.score.legalBalls % 6 === 0` or `ball.transitioned !== null`).
   - **Routes (`client/src/app/`)**:
     - `page.tsx` and `matches/demo/page.tsx` both render `<LiveMatchView matchId="demo" />`.
     - Updated `layout.tsx` metadata (`Krikbuzz Live`) and `globals.css` theme tokens.
@@ -206,6 +215,33 @@ krikbuzz-live/
     - Created `server/src/controllers/chatController.js` and mounted JWT-protected `GET /api/matches/:id/chat` and `POST /api/matches/:id/chat` in `server/src/routes/matchRoutes.js`.
     - Added `client/src/components/FanChatCard.tsx` and extended `types.ts`, `matchApi.ts`, `matchSocket.ts`, and `LiveMatchView.tsx`.
     - Added `server/src/scripts/testChat.js` (`npm run test:chat`).
+  - **AI-Generated Live Cricket Commentary**:
+    - Created `server/src/services/aiCommentaryService.js` using Google Gemini REST API (`GEMINI_API_KEY`, optional `GEMINI_MODEL` default `gemini-3.5-flash-lite`, optional `AI_COMMENTARY_TIMEOUT_MS` default `4000ms`) via native `fetch` + `AbortController` — backend-only secrets, never exposed to frontend.
+    - Builds strictly grounded single-line prompts from stored `Ball` facts only (no invented stats, bowler names, venues, or history), sanitizes output (trims, removes markdown/quotes, max `200` chars), and runs a hallucination validator rejecting contradictory claims (e.g., `"six"`/`"four"`/`"wicket"`/`"wide"` when false).
+    - Handles missing API key (`skipped`), timeout, HTTP `429` quota, network/HTTP errors, exceptions, invalid responses, and grounding rejections safely without ever throwing or crashing the simulator.
+    - Hooked strictly asynchronously (`setImmediate` fire-and-forget, never awaited) into `server/src/simulator/demoSimulator.js` **after** `Ball` + `Match` persistence and live `"ball"` broadcast, preserving pre-transition `battingTeam`/`bowlingTeam` on the 10th wicket.
+    - Added `broadcastCommentary` in `server/src/realtime/socketServer.js` emitting separate `"ball:commentary"` event to `match:<matchId>` (and softly updating `Ball.commentary` in MongoDB for replays/refreshes).
+    - Extended `client/src/services/types.ts` (`BallCommentaryEvent`), `client/src/services/matchSocket.ts` (`onBallCommentary`), and `client/src/components/LiveMatchView.tsx` (`applyBallCommentary` updates only the matching `innings:seq` ball's commentary without touching score or order).
+    - Added `server/src/scripts/testCommentary.js` (`npm run test:commentary`).
+  - **Ask the Match AI (`POST /api/matches/:id/ask`)**:
+    - Created `server/src/services/askMatchService.js`:
+      - `sanitizeQuestion(raw)` strips control/zero-width characters and HTML tags, collapses whitespace, and enforces length `1..300` (`400` on missing/non-string/empty/too-long input).
+      - `isUnsupportedQuestion(question, match)` refuses questions about data not stored in MongoDB (bowler stats/economy, individual batter scores, venue/stadium/weather/rain/toss/umpire/crowd/pitch, external head-to-head/career/world cup history) **before calling the LLM**, while dynamically allowing the match's own `teams.teamA`/`teamB` names and shortNames.
+      - `extractRequestedOver(question)` maps `"over 0"` → `0` and 1-indexed `"over N"` / `"Nth over"` → `N - 1`.
+      - `retrieveMatchFacts(match, question)` reads authoritative facts from MongoDB (`calculateInningsScore` for innings 1 & 2, `getOverStats` for requested over, all `wicket.isWicket: true` dismissals, and last 6 deliveries of the current innings). Refuses empty matches (0 balls) and unbowled overs **without calling the LLM**.
+      - `buildAskPrompt(question, facts)` instructs Gemini to answer in 1–2 plain-text sentences strictly from the supplied JSON facts or explicitly state it cannot answer.
+      - `callGeminiAskProvider(prompt)` calls Google Gemini REST API using `process.env.GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), and `AI_ASK_TIMEOUT_MS` (default `8000ms`) via native `fetch` + `AbortController` + `Promise.race` timeout guard. Maps missing key / HTTP `429` → `503`, timeout → `504`, invalid/other errors → `502` without exposing secrets. Supports `setAskProviderOverride(fn)` for tests.
+    - Created `server/src/controllers/askController.js` (`postAskMatch`) returning `200 { answer }` or mapped `{ message }` error JSON.
+    - Mounted public `POST /api/matches/:id/ask` in `server/src/routes/matchRoutes.js`.
+    - Added `server/src/scripts/testAskMatch.js` (`npm run test:ask`).
+  - **Shared Official Gemini SDK Wrapper (`@google/genai`)**:
+    - Installed `@google/genai` (`^3.12.0`) in `server/`.
+    - Created `server/src/services/geminiService.js` lazily initializing `GoogleGenAI` from `process.env.GEMINI_API_KEY` and `GEMINI_MODEL` (default `gemini-3.5-flash-lite`) after `dotenv.config(...)` loads in `server/src/server.js`.
+    - Exports `getGeminiConfig`, `redactSecrets`, `classifyGeminiError`, `generateText`, and `testGeminiConnectivity`.
+    - Handles missing/invalid API keys (`503`), HTTP `429` / quota exhaustion (`503`), model-not-found (`502`), timeouts (`504` via `AbortController` + `Promise.race`), network errors (`502`), and empty/invalid responses (`502`) without throwing or leaking secrets.
+    - Refactored both `aiCommentaryService.js` (also bumped code default `DEFAULT_TIMEOUT_MS` to `8000ms`) and `askMatchService.js` to delegate all Gemini calls to `geminiService.generateText` (removing duplicated raw `fetch` code).
+    - Added standalone connectivity test `server/src/scripts/testGemini.js` (`npm run test:gemini`).
+    - Confirmed `server/.env` is excluded via `server/.gitignore` (`server/.gitignore:2:.env`) and `client/src/` has `0` references to `GEMINI_API_KEY`.
 - **Dependencies**: Installed `socket.io` and dev dependency `socket.io-client` in `server/`. All other dependencies were already installed.
 
 ### Socket.IO Realtime Specification
@@ -245,6 +281,8 @@ krikbuzz-live/
   ```
 - **Chat Event (`"chat:message"`, emitted to `match:<matchId>` only for accepted & persisted messages)**:
   `{ _id, matchId, userId, username, role, message, createdAt }`
+- **AI Commentary Event (`"ball:commentary"`, emitted asynchronously after `"ball"`)**:
+  `{ matchId, innings, seq, over, ball, commentary, source: "ai", generatedAt }`
 - **Client Telemetry Event (`"ball:ack"`, optional, non-blocking)**: `{ matchId, innings, seq, receivedAt }`.
 - **Performance Optimizations**:
   - Zero MongoDB queries in the live broadcast path (reuses score computed inside `simulateNextDelivery`).
@@ -326,7 +364,24 @@ Optional overrides: `LOAD_TEST_CLIENTS=50 LOAD_TEST_BALLS=5 LOAD_TEST_INTERVAL_M
   - Post-Prediction-UI regressions: `npm run test:predictions` **10/10**, `npm run test:leaderboard` **5/5**, `npm run test:replay` **7/7**.
   - Fan Chat suite (`npm run test:chat`, **7/7 passed** against live MongoDB Atlas, temp data cleaned up): rolling 10s rate-limiter unit checks (5/10s enforced, slides at 11001ms, per-user isolated), moderation checks (clean allowed; abuse/obfuscation/spam blocked), auth & validation (`401` POST/GET, `404`, `400`), moderation HTTP `422` (**0 DB docs saved, 0 room emits**), HTML sanitization (`"<b>Great</b>   bowling\n\nIND!  "` → `"Great bowling IND!"`), live rate limit (`5` → `201`, `6th` → `429` w/ `Retry-After`, user 2 unaffected), room isolation (`6/6` delivered to both room clients, `0` dupes, `0` leaked to `demo`), chronological `GET ?limit=2`, and live scoreboard `ball` event coexistence.
   - Post-Chat `npm run test:ws` regression: **8/8 passed** (`50/50` clients connected in `193ms`, `250/250` delivered, `broadcast -> client` `min=3ms`, `avg=6.11ms`, `p95=9ms`, `max=10ms`, manual simulate `50/50` `max=9ms`).
+  - AI Commentary suite (`npm run test:commentary`, **6/6 passed** against live MongoDB Atlas, temp data cleaned up): grounded prompt/sanitizer/hallucination validator (fixed trim-before-quote-strip bug), missing `GEMINI_API_KEY` skips safely (`status=skipped`), timeout/quota/exception/invalid/hallucination all handled safely, **non-blocking slow AI (`700ms` delay) did not block simulator (`508ms` return)** and delivered separate `ball:commentary` matching `seq=1` + persisted to `Ball.commentary`, AI outage still delivered `ball` `seq=2` with 0 bad emits, and 10th-wicket innings transition preserved pre-swap `battingTeam: "ALP"`.
+  - Post-AI-Commentary `npm run test:ws` regression: **8/8 passed** (`50/50` clients connected in `201ms`, `250/250` delivered, `broadcast -> client` `min=2ms`, `avg=6.97ms`, `p95=13ms`, `max=14ms`, manual simulate `50/50` `max=12ms`).
+  - Ask the Match AI suite (`npm run test:ask`, **5/5 passed** + live Gemini check against live MongoDB Atlas, temp data cleaned up):
+    - Validation & 404 handling (missing/empty/non-string/>300 → `400`, unknown match → `404`).
+    - Empty match refused without calling LLM (`llmCalls=0`).
+    - Unsupported & unbowled-over questions refused without calling LLM (`6/6` refused, `llmCalls=0`).
+    - Answerable question grounded in MongoDB facts (`"India has scored 15/1 in 1.1 overs."`).
+    - Provider timeout/empty/exception safety (`504`/`502`/`502` handled cleanly).
+    - **Live Gemini API check** (`GEMINI_MODEL=gemini-3.5-flash-lite`) → **HTTP `200`**: `{"answer":"India has scored 15 runs and 1 wicket has fallen."}`.
+  - Official `@google/genai` SDK wrapper & integration suite:
+    - `npm run test:gemini` (**PASSED**, standalone before feature integration): `hasApiKey=true`, `model=gemini-3.5-flash-lite`, error classification & secret redaction passed, missing key → `503 missing_api_key`, live connectivity → **HTTP `200` (`"OK"`, `4749ms`)**, invalid key → `503 invalid_api_key` (no secret leaked).
+    - Post-integration `npm run test:commentary` → **6/6 PASSED**.
+    - Live `generateCommentaryForBall` smoke check: timed out at the `.env`-configured `AI_COMMENTARY_TIMEOUT_MS=4000`, and succeeded with `10000ms` override (`status: "ok"`, `latencyMs: 4499`, `"INDIA are away and running with a brilliant boundary straight down the ground off the very first ball!"`).
+    - Post-integration `npm run test:ask` → **5/5 PASSED** + live Gemini HTTP `200`: `{"answer":"India has scored 15 runs and 1 wicket has fallen."}`.
+    - Post-integration `npm run test:ws` → **8/8 PASSED** (`50/50` clients connected in `113ms`, `250/250` delivered, `broadcast -> client` `min=2ms avg=7.42ms p95=12ms max=13ms within1000ms=250/250`, manual simulate `50/50` `max=12ms`).
 - `client`:
+  - Post-Ask-Match `npx tsc --noEmit` → passed (0 errors); `npm run lint` → passed (0 errors, 0 warnings).
+  - Post-AI-Commentary `npx tsc --noEmit` → passed (0 errors); `npm run lint` → passed (0 errors, 0 warnings).
   - Post-Chat `npx tsc --noEmit` → passed (0 errors); `npm run lint` → passed (0 errors, 0 warnings).
   - Post-Prediction-UI `npx tsc --noEmit` → passed (0 errors); `npm run lint` → passed (0 errors, 0 warnings).
   - `npx tsc --noEmit` → passed (0 errors).
@@ -374,4 +429,9 @@ npm run dev
 - **Known Limitations (Chat MVP)**:
   - Rolling 10s chat rate limiter is in-memory per Node process (would use Redis for multi-instance horizontal scaling).
   - Moderation uses a modular local rule/term filter (`CHAT_BLOCKED_TERMS` extendable) rather than an external ML moderation API.
+- **Known Limitations (AI Commentary & Ask the Match)**:
+  - `GEMINI_API_KEY` and `GEMINI_MODEL=gemini-3.5-flash-lite` are configured in `server/.env` and routed through `@google/genai` (`geminiService.js`). Live connectivity, live Ask the Match, and live commentary (at `10s` timeout) all returned HTTP `200` with no quota issues observed.
+  - **Config note**: `server/.env` currently sets `AI_COMMENTARY_TIMEOUT_MS=4000`, which is slightly below observed live `gemini-3.5-flash-lite` latencies (`4499ms`–`4749ms`); recommend increasing `AI_COMMENTARY_TIMEOUT_MS` to `8000`–`10000` so live AI commentary does not time out (commentary runs asynchronously and never blocks the simulator).
+  - Because `Match` and `Ball` schemas do not store individual batter runs, bowler figures/economy, venue, toss, weather, umpires, crowd, pitch, or external historical stats, `askMatchService.js` explicitly refuses those questions before invoking the LLM.
+  - `POST /api/matches/:id/ask` is currently unauthenticated (public read-only Q&A against match facts); consider adding per-IP or per-user rate limiting before public production exposure.
 - Remaining modular backend files are all populated! (Frontend visual browser verification still pending Chrome remote debugging.)

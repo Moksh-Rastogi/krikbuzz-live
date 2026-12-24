@@ -221,3 +221,18 @@ export interface SendChatResponse {
   message: string;
   chat: ChatMessage;
 }
+
+export interface BallCommentaryEvent {
+  matchId: string;
+  innings: 1 | 2;
+  seq: number;
+  over: number;
+  ball: number;
+  commentary: string;
+  source: "ai";
+  generatedAt: number;
+}
+
+export interface AskMatchResponse {
+  answer: string;
+}

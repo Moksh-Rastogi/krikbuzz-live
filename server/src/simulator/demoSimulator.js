@@ -10,9 +10,14 @@ const DEFAULT_LOCK_WAIT_TIMEOUT_MS = 15000;
 const MAX_WICKETS = 10;
 
 let ballBroadcastHandler = null;
+let commentaryHandler = null;
 
 const setBallBroadcastHandler = (handler) => {
   ballBroadcastHandler = typeof handler === "function" ? handler : null;
+};
+
+const setCommentaryHandler = (handler) => {
+  commentaryHandler = typeof handler === "function" ? handler : null;
 };
 
 // Per-match FIFO async mutex: queues manual requests safely while background ticks skip if busy.
@@ -330,10 +335,11 @@ const simulateNextDelivery = async (
       }
 
       // Broadcast strictly AFTER both Ball and Match updates are persisted in MongoDB.
+      const ballJson = savedBall.toJSON();
       if (ballBroadcastHandler) {
         try {
           ballBroadcastHandler({
-            ball: savedBall.toJSON(),
+            ball: ballJson,
             inningsScore: updatedScore,
             match: updatedMatch,
             transitioned,
@@ -343,6 +349,26 @@ const simulateNextDelivery = async (
         } catch (broadcastError) {
           console.error(`Ball broadcast error: ${broadcastError.message}`);
         }
+      }
+
+      // Trigger AI commentary strictly asynchronously (fire-and-forget) AFTER persistence & live broadcast.
+      // Pass the teams from BEFORE any innings-transition swap so the 10th wicket stays grounded.
+      if (commentaryHandler) {
+        const commentaryMatchContext = {
+          _id: match._id,
+          battingTeam: match.battingTeam,
+          bowlingTeam: match.bowlingTeam,
+        };
+        setImmediate(() => {
+          Promise.resolve(
+            commentaryHandler({
+              ball: ballJson,
+              match: commentaryMatchContext,
+            })
+          ).catch((commentaryError) => {
+            console.warn(`Async commentary error: ${commentaryError.message}`);
+          });
+        });
       }
 
       return {
@@ -458,6 +484,7 @@ module.exports = {
   DEFAULT_LOCK_WAIT_TIMEOUT_MS,
   MAX_WICKETS,
   setBallBroadcastHandler,
+  setCommentaryHandler,
   withMatchLock,
   simulateNextDelivery,
   startDemoSimulator,

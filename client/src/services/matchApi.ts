@@ -1,4 +1,5 @@
 import type {
+  AskMatchResponse,
   BallRecord,
   ChatHistoryResponse,
   LeaderboardResponse,
@@ -262,4 +263,33 @@ export const sendChatMessage = async (
   }
 
   return (await res.json()) as SendChatResponse;
+};
+
+export const askMatchQuestion = async (
+  matchId: string,
+  question: string
+): Promise<AskMatchResponse> => {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/matches/${encodeURIComponent(matchId)}/ask`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ question }),
+    }
+  );
+
+  if (!res.ok) {
+    let errMsg = "Failed to get answer";
+    try {
+      const body = (await res.json()) as { message?: string; error?: string };
+      errMsg = body.message || body.error || errMsg;
+    } catch {
+      // keep fallback
+    }
+    throw new ApiError(res.status, errMsg);
+  }
+
+  return (await res.json()) as AskMatchResponse;
 };

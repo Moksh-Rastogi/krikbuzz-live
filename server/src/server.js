@@ -10,14 +10,20 @@ const { initDemoMatch } = require("./services/matchService");
 const { scorePendingCompletedOvers } = require("./services/predictionService");
 const { setChatBroadcastHandler } = require("./services/chatService");
 const {
+  setCommentaryBroadcastHandler,
+  handlePostBallCommentary,
+} = require("./services/aiCommentaryService");
+const {
   startDemoSimulator,
   stopDemoSimulator,
   setBallBroadcastHandler,
+  setCommentaryHandler,
 } = require("./simulator/demoSimulator");
 const {
   initSocketServer,
   broadcastBall,
   broadcastChatMessage,
+  broadcastCommentary,
   closeSocketServer,
 } = require("./realtime/socketServer");
 
@@ -28,6 +34,8 @@ const startServer = async () => {
   initSocketServer(server);
   setBallBroadcastHandler(broadcastBall);
   setChatBroadcastHandler(broadcastChatMessage);
+  setCommentaryBroadcastHandler(broadcastCommentary);
+  setCommentaryHandler(handlePostBallCommentary);
 
   const connected = await connectDB();
 

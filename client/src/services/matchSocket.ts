@@ -1,6 +1,7 @@
 import { io, type Socket } from "socket.io-client";
 import { getWsBaseUrl } from "./matchApi";
 import type {
+  BallCommentaryEvent,
   ChatMessage,
   ConnectionState,
   LiveBallEvent,
@@ -21,6 +22,7 @@ export interface MatchSocketHandlers {
   onReplayComplete: (payload: ReplayCompletePayload) => void;
   onReplayError: (payload: ReplayErrorPayload) => void;
   onChatMessage?: (message: ChatMessage) => void;
+  onBallCommentary?: (event: BallCommentaryEvent) => void;
 }
 
 export interface MatchSocketClient {
@@ -39,6 +41,7 @@ export const createMatchSocket = ({
   onReplayComplete,
   onReplayError,
   onChatMessage,
+  onBallCommentary,
 }: MatchSocketHandlers): MatchSocketClient => {
   const initialCursor = getSyncCursor();
 
@@ -99,6 +102,12 @@ export const createMatchSocket = ({
   if (onChatMessage) {
     socket.on("chat:message", (message: ChatMessage) => {
       onChatMessage(message);
+    });
+  }
+
+  if (onBallCommentary) {
+    socket.on("ball:commentary", (event: BallCommentaryEvent) => {
+      onBallCommentary(event);
     });
   }
 

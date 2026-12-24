@@ -425,6 +425,16 @@ const broadcastChatMessage = (chatPayload) => {
   return chatPayload;
 };
 
+const broadcastCommentary = (commentaryPayload) => {
+  if (!ioInstance || !commentaryPayload || !commentaryPayload.matchId) {
+    return null;
+  }
+
+  const room = getMatchRoom(commentaryPayload.matchId);
+  ioInstance.to(room).emit("ball:commentary", commentaryPayload);
+  return commentaryPayload;
+};
+
 const getSocketServer = () => ioInstance;
 
 const getRoomClientCount = (matchId) => {
@@ -449,6 +459,7 @@ module.exports = {
   initSocketServer,
   broadcastBall,
   broadcastChatMessage,
+  broadcastCommentary,
   getSocketServer,
   getRoomClientCount,
   getLatencyMetrics,
