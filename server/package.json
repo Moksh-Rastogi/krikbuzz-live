@@ -11,6 +11,7 @@
     "test:replay": "node src/scripts/testReplay.js",
     "test:predictions": "node src/scripts/testPredictions.js",
     "test:leaderboard": "node src/scripts/testLeaderboard.js",
+    "test:chat": "node src/scripts/testChat.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

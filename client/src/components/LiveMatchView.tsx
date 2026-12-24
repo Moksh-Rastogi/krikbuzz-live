@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
+  fetchChatHistory,
   fetchMatchBalls,
   fetchMatchById,
   fetchMyPredictions,
@@ -11,6 +12,7 @@ import { createMatchSocket, type MatchSocketClient } from "@/services/matchSocke
 import { createReplayProcessor, type ReplayBall } from "@/services/replayBuffer";
 import type {
   BallRecord,
+  ChatMessage,
   ConnectionState,
   LiveBallEvent,
   MatchSummary,
@@ -20,6 +22,7 @@ import type {
 import { useAuth } from "./AuthContext";
 import { AuthModal } from "./AuthModal";
 import { BallFeed } from "./BallFeed";
+import { FanChatCard } from "./FanChatCard";
 import { LeaderboardCard } from "./LeaderboardCard";
 import { MyPredictionsCard } from "./MyPredictionsCard";
 import { PredictionPanel } from "./PredictionPanel";
@@ -55,6 +58,10 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
   const [predictions, setPredictions] = useState<PredictionRecord[]>([]);
   const [predictionsLoading, setPredictionsLoading] = useState(false);
   const [predictionsError, setPredictionsError] = useState<string | null>(null);
+  const [chatRefresh, setChatRefresh] = useState(0);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
 
   const socketClientRef = useRef<MatchSocketClient | null>(null);
   const matchRef = useRef<MatchSummary | null>(null);
@@ -120,6 +127,69 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
     setPredictionsLoading(true);
     setPredictionsRefresh((n) => n + 1);
   }, []);
+
+  const appendUniqueChatMessage = useCallback((incoming: ChatMessage) => {
+    setChatMessages((prev) => {
+      if (prev.some((m) => m._id === incoming._id)) {
+        return prev;
+      }
+      return [...prev, incoming].sort((a, b) =>
+        a.createdAt.localeCompare(b.createdAt)
+      );
+    });
+  }, []);
+
+  const handleRefreshChat = useCallback(() => {
+    setChatLoading(true);
+    setChatRefresh((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated || !token) {
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const loadChat = async () => {
+      try {
+        const data = await fetchChatHistory(matchId, token, 50, controller.signal);
+        if (cancelled) return;
+        setChatMessages((prev) => {
+          const map = new Map<string, ChatMessage>();
+          for (const msg of data.messages) map.set(msg._id, msg);
+          for (const msg of prev) {
+            if (msg.matchId === matchId) map.set(msg._id, msg);
+          }
+          return Array.from(map.values()).sort((a, b) =>
+            a.createdAt.localeCompare(b.createdAt)
+          );
+        });
+        setChatError(null);
+      } catch (err) {
+        if (cancelled || controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401) {
+          logout();
+          return;
+        }
+        setChatError(
+          err instanceof Error ? err.message : "Failed to load chat history"
+        );
+      } finally {
+        if (!cancelled) {
+          setChatLoading(false);
+        }
+      }
+    };
+
+    void loadChat();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [matchId, isAuthenticated, token, chatRefresh, logout]);
 
   const applyProcessedBall = useCallback((ball: ReplayBall) => {
     const key = `${ball.innings}:${ball.seq}`;
@@ -385,6 +455,11 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
             liveProcessor.completeReplay([]);
             setConnectionDetail("Replay sync failed; resuming live updates");
           },
+          onChatMessage: (chatMsg: ChatMessage) => {
+            if (!cancelled && chatMsg.matchId === matchId) {
+              appendUniqueChatMessage(chatMsg);
+            }
+          },
         });
 
         socketClientRef.current = client;
@@ -409,7 +484,7 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
         socketClientRef.current = null;
       }
     };
-  }, [matchId, applyProcessedBall, retryCount]);
+  }, [matchId, applyProcessedBall, appendUniqueChatMessage, retryCount]);
 
   const handleToggleConnection = () => {
     const client = socketClientRef.current;
@@ -466,6 +541,9 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
   const currentInningsBalls = balls.filter((b) => b.innings === match.currentInnings);
   const recentBalls = currentInningsBalls.slice(-12);
   const visiblePredictions = isAuthenticated ? predictions : [];
+  const visibleChatMessages = isAuthenticated
+    ? chatMessages.filter((m) => m.matchId === matchId)
+    : [];
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 py-4 sm:gap-5 sm:px-4 sm:py-6">
@@ -570,6 +648,21 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
       />
 
       <BallFeed balls={currentInningsBalls} innings={match.currentInnings} />
+
+      <FanChatCard
+        matchId={matchId}
+        messages={visibleChatMessages}
+        connectionState={connectionState}
+        isAuthenticated={isAuthenticated}
+        token={token}
+        currentUserId={user?.id ?? null}
+        isLoading={chatLoading}
+        error={chatError}
+        onRetry={handleRefreshChat}
+        onRequestLogin={() => setAuthModalOpen(true)}
+        onUnauthorized={logout}
+        onMessageSent={appendUniqueChatMessage}
+      />
 
       <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
     </main>

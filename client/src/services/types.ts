@@ -201,3 +201,23 @@ export interface MyPredictionsResponse {
   matchTitle: string;
   predictions: PredictionRecord[];
 }
+
+export interface ChatMessage {
+  _id: string;
+  matchId: string;
+  userId: string;
+  username: string;
+  role: "fan" | "admin";
+  message: string;
+  createdAt: string;
+}
+
+export interface ChatHistoryResponse {
+  matchId: string;
+  messages: ChatMessage[];
+}
+
+export interface SendChatResponse {
+  message: string;
+  chat: ChatMessage;
+}

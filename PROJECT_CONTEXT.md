@@ -23,6 +23,7 @@ krikbuzz-live/
 │   │   │   ├── AuthModal.tsx
 │   │   │   ├── BallFeed.tsx
 │   │   │   ├── ConnectionBadge.tsx
+│   │   │   ├── FanChatCard.tsx
 │   │   │   ├── LeaderboardCard.tsx
 │   │   │   ├── LiveMatchView.tsx
 │   │   │   ├── MyPredictionsCard.tsx
@@ -44,6 +45,7 @@ krikbuzz-live/
 │   │   │   └── db.js
 │   │   ├── controllers/
 │   │   │   ├── authController.js
+│   │   │   ├── chatController.js
 │   │   │   ├── health.controller.js
 │   │   │   ├── matchController.js
 │   │   │   └── predictionController.js
@@ -51,6 +53,7 @@ krikbuzz-live/
 │   │   │   └── authMiddleware.js
 │   │   ├── models/
 │   │   │   ├── Ball.js
+│   │   │   ├── Chat.js
 │   │   │   ├── Match.js
 │   │   │   ├── Prediction.js
 │   │   │   └── User.js
@@ -64,17 +67,21 @@ krikbuzz-live/
 │   │   ├── scripts/
 │   │   │   ├── loadTestSocket.js
 │   │   │   ├── seedAdmin.js
+│   │   │   ├── testChat.js
 │   │   │   ├── testLeaderboard.js
 │   │   │   ├── testPredictions.js
 │   │   │   └── testReplay.js
 │   │   ├── services/
+│   │   │   ├── chatService.js
 │   │   │   ├── matchService.js
+│   │   │   ├── moderationService.js
 │   │   │   ├── predictionService.js
 │   │   │   └── scoreboardService.js
 │   │   ├── simulator/
 │   │   │   ├── ballGenerator.js
 │   │   │   └── demoSimulator.js
 │   │   ├── utils/
+│   │   │   └── chatRateLimiter.js
 │   │   ├── app.js
 │   │   └── server.js
 │   ├── .env
@@ -108,7 +115,8 @@ krikbuzz-live/
     - `AuthContext.tsx` & `AuthModal.tsx`: Client auth context backed by `localStorage` (`token` + `user`, synced via `useSyncExternalStore` and custom event) with Sign In / Sign Up modal calling `POST /api/auth/login` and `POST /api/auth/signup` (`services/authApi.ts`).
     - `PredictionPanel.tsx`: Fan over-prediction UI with all 5 states — **Open** (bucket selector `0–5`/`6–10`/`11+` + Submit button enabled only when selected), **Submitted** (locked pick + confirmation banner), **Locked** (*"Predictions are closed for this over"*, shows existing pick if any), **Completed** (actual runs, pick, `Correct`/`Adjacent`/`Incorrect` badge, `+10`/`+3`/`+0` pts), and **Not logged in** (login prompt). Automatically derives open/locked status from live `Ball` records (including wide/no-ball starts) and lets users switch between recent/current/next over.
     - `MyPredictionsCard.tsx`: Displays user's real prediction history (`GET /api/matches/:id/predictions/me`) with match name, innings/over, pick, actual runs (`—` when pending), points (`—` when pending), and status badge (`Pending`/`Correct`/`Adjacent`/`Incorrect`), plus unauthenticated, loading, empty, and error/retry states.
-    - `LiveMatchView.tsx`: Orchestrates initial loading skeleton, REST snapshot bootstrap (`GET /api/matches` + `GET /api/matches/:id/balls?since=0`), Socket.IO live sync with replay buffering, manual Disconnect/Reconnect toggle, header Sign In/Sign Out button, error/retry state, indefinite demo cycle reset detection, `<PredictionPanel />`, `<LeaderboardCard />`, `<MyPredictionsCard />`, and `<BallFeed />`. Auto-refreshes both predictions and leaderboard when an over completes or match transitions (`ball.isLegal && ball.score.legalBalls % 6 === 0` or `ball.transitioned !== null`).
+    - `FanChatCard.tsx`: Responsive live fan chat UI backed by `GET /api/matches/:id/chat`, `POST /api/matches/:id/chat`, and Socket.IO `chat:message` events on the existing `/ws` connection. Deduplicates by `_id` so sender POST + room broadcast never double-render; includes loading, unauthenticated login prompt, disconnected/reconnecting banner, empty, moderation (`422`), rate-limit (`429`), and error/retry states.
+    - `LiveMatchView.tsx`: Orchestrates initial loading skeleton, REST snapshot bootstrap (`GET /api/matches` + `GET /api/matches/:id/balls?since=0`), Socket.IO live sync with replay buffering, manual Disconnect/Reconnect toggle, header Sign In/Sign Out button, error/retry state, indefinite demo cycle reset detection, `<PredictionPanel />`, `<LeaderboardCard />`, `<MyPredictionsCard />`, `<BallFeed />`, and `<FanChatCard />`. Auto-refreshes both predictions and leaderboard when an over completes or match transitions (`ball.isLegal && ball.score.legalBalls % 6 === 0` or `ball.transitioned !== null`).
   - **Routes (`client/src/app/`)**:
     - `page.tsx` and `matches/demo/page.tsx` both render `<LiveMatchView matchId="demo" />`.
     - Updated `layout.tsx` metadata (`Krikbuzz Live`) and `globals.css` theme tokens.
@@ -189,6 +197,15 @@ krikbuzz-live/
     - Added `client/src/components/LeaderboardCard.tsx` and mounted it inside `LiveMatchView.tsx` with automatic over-completion refresh and logged-in user highlighting.
     - Added `server/src/scripts/testLeaderboard.js` (`npm run test:leaderboard`).
     - Added auth-protected `GET /api/matches/:id/predictions/me` (`getUserMatchPredictions` in `predictionService.js`, `getMyPredictions` in `predictionController.js`, route in `matchRoutes.js`) — previously missing — returning `{ matchId, matchTitle, predictions }` scoped strictly to `req.user._id` so "My Predictions" and locked/completed UI states use real MongoDB data.
+  - **Fan Chat Feature (Backend + Realtime + Frontend)**:
+    - Created `server/src/models/Chat.js` (`matchId`, `userId`, `username`, `role`, `message` max `300` chars, `timestamps: true`, indexes `idx_chat_match_created` & `idx_chat_match_user_created`).
+    - Created `server/src/utils/chatRateLimiter.js` implementing a server-side rolling sliding-window rate limiter (**5 messages per user per rolling 10s window**, periodic stale-key sweep).
+    - Created `server/src/services/moderationService.js` modular moderation wrapper (supports optional `CHAT_BLOCKED_TERMS` env list, profanity/obfuscation/leetspeak detection, spam URL & repeated-character checks; extensible for external moderation APIs).
+    - Created `server/src/services/chatService.js` (`sanitizeChatMessage` strips control/zero-width chars & HTML tags and collapses whitespace; `sendChatMessage` validates match → sanitizes → rate-limits `429` → moderates `422` **before** saving or broadcasting → persists accepted message → broadcasts to `match:<matchId>`; `getChatHistory` returns chronological ascending messages).
+    - Added `broadcastChatMessage` in `server/src/realtime/socketServer.js` emitting `chat:message` to the existing `match:<matchId>` room, and wired `setChatBroadcastHandler(broadcastChatMessage)` in `server/src/server.js`.
+    - Created `server/src/controllers/chatController.js` and mounted JWT-protected `GET /api/matches/:id/chat` and `POST /api/matches/:id/chat` in `server/src/routes/matchRoutes.js`.
+    - Added `client/src/components/FanChatCard.tsx` and extended `types.ts`, `matchApi.ts`, `matchSocket.ts`, and `LiveMatchView.tsx`.
+    - Added `server/src/scripts/testChat.js` (`npm run test:chat`).
 - **Dependencies**: Installed `socket.io` and dev dependency `socket.io-client` in `server/`. All other dependencies were already installed.
 
 ### Socket.IO Realtime Specification
@@ -226,6 +243,8 @@ krikbuzz-live/
     "broadcastAt": 1797990000250
   }
   ```
+- **Chat Event (`"chat:message"`, emitted to `match:<matchId>` only for accepted & persisted messages)**:
+  `{ _id, matchId, userId, username, role, message, createdAt }`
 - **Client Telemetry Event (`"ball:ack"`, optional, non-blocking)**: `{ matchId, innings, seq, receivedAt }`.
 - **Performance Optimizations**:
   - Zero MongoDB queries in the live broadcast path (reuses score computed inside `simulateNextDelivery`).
@@ -305,7 +324,10 @@ Optional overrides: `LOAD_TEST_CLIENTS=50 LOAD_TEST_BALLS=5 LOAD_TEST_INTERVAL_M
   - Post-Leaderboard `npm run test:predictions` regression: **10/10 passed**.
   - Fan Prediction UI & `GET /api/matches/:id/predictions/me` E2E suite (**6/6 passed** against live MongoDB Atlas, all temp data cleaned up): unauthenticated blocked (`401` on `POST` and `GET /me`), empty `/me` (`200 []`) + `404` unknown match, fan submit (`201`), duplicate (`409`), multi-user isolation, `/me` scoped to caller + pending excluded from leaderboard, over locked after first ball (`409`), and scored `/me` (`8` runs, `"6-10"`, `10` pts) + leaderboard sync (`Fan One: 10/1`, `Fan Two: 3/0`).
   - Post-Prediction-UI regressions: `npm run test:predictions` **10/10**, `npm run test:leaderboard` **5/5**, `npm run test:replay` **7/7**.
+  - Fan Chat suite (`npm run test:chat`, **7/7 passed** against live MongoDB Atlas, temp data cleaned up): rolling 10s rate-limiter unit checks (5/10s enforced, slides at 11001ms, per-user isolated), moderation checks (clean allowed; abuse/obfuscation/spam blocked), auth & validation (`401` POST/GET, `404`, `400`), moderation HTTP `422` (**0 DB docs saved, 0 room emits**), HTML sanitization (`"<b>Great</b>   bowling\n\nIND!  "` → `"Great bowling IND!"`), live rate limit (`5` → `201`, `6th` → `429` w/ `Retry-After`, user 2 unaffected), room isolation (`6/6` delivered to both room clients, `0` dupes, `0` leaked to `demo`), chronological `GET ?limit=2`, and live scoreboard `ball` event coexistence.
+  - Post-Chat `npm run test:ws` regression: **8/8 passed** (`50/50` clients connected in `193ms`, `250/250` delivered, `broadcast -> client` `min=3ms`, `avg=6.11ms`, `p95=9ms`, `max=10ms`, manual simulate `50/50` `max=9ms`).
 - `client`:
+  - Post-Chat `npx tsc --noEmit` → passed (0 errors); `npm run lint` → passed (0 errors, 0 warnings).
   - Post-Prediction-UI `npx tsc --noEmit` → passed (0 errors); `npm run lint` → passed (0 errors, 0 warnings).
   - `npx tsc --noEmit` → passed (0 errors).
   - `npm run lint` → passed (0 errors, 0 warnings).
@@ -349,4 +371,7 @@ npm run dev
   - Visual/interactive browser verification at `http://localhost:3000` and `http://localhost:3000/matches/demo` (signup/login, submit prediction, watch auto-lock on wide/ball, watch scoring + leaderboard refresh).
   - Admin simulation control panel in `client/` (using existing `POST /api/matches/:id/simulate` with `admin` role).
   - Optional future production hardening: Redis Socket.IO adapter + distributed lock for multi-instance scaling, and WAN/mobile load testing.
-- Remaining modular backend folder (`utils/`) is ready for upcoming feature implementation.
+- **Known Limitations (Chat MVP)**:
+  - Rolling 10s chat rate limiter is in-memory per Node process (would use Redis for multi-instance horizontal scaling).
+  - Moderation uses a modular local rule/term filter (`CHAT_BLOCKED_TERMS` extendable) rather than an external ML moderation API.
+- Remaining modular backend files are all populated! (Frontend visual browser verification still pending Chrome remote debugging.)

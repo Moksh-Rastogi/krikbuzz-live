@@ -1,8 +1,10 @@
 import type {
   BallRecord,
+  ChatHistoryResponse,
   LeaderboardResponse,
   MatchSummary,
   MyPredictionsResponse,
+  SendChatResponse,
   SubmitPredictionInput,
   SubmitPredictionResponse,
 } from "./types";
@@ -192,4 +194,72 @@ export const fetchMyPredictions = async (
     matchTitle: data.matchTitle || matchId,
     predictions: Array.isArray(data.predictions) ? data.predictions : [],
   };
+};
+
+export const fetchChatHistory = async (
+  matchId: string,
+  token: string,
+  limit = 50,
+  signal?: AbortSignal
+): Promise<ChatHistoryResponse> => {
+  const params = new URLSearchParams({ limit: String(limit) });
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/matches/${encodeURIComponent(matchId)}/chat?${params.toString()}`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      cache: "no-store",
+      signal,
+    }
+  );
+
+  if (!res.ok) {
+    let message = "Failed to load chat history";
+    try {
+      const body = (await res.json()) as { message?: string; error?: string };
+      message = body.message || body.error || message;
+    } catch {
+      // keep fallback
+    }
+    throw new ApiError(res.status, message);
+  }
+
+  const data = (await res.json()) as ChatHistoryResponse;
+  return {
+    matchId: data.matchId || matchId,
+    messages: Array.isArray(data.messages) ? data.messages : [],
+  };
+};
+
+export const sendChatMessage = async (
+  matchId: string,
+  message: string,
+  token: string
+): Promise<SendChatResponse> => {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/matches/${encodeURIComponent(matchId)}/chat`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ message }),
+    }
+  );
+
+  if (!res.ok) {
+    let errMsg = "Failed to send message";
+    try {
+      const body = (await res.json()) as { message?: string; error?: string };
+      errMsg = body.message || body.error || errMsg;
+    } catch {
+      // keep fallback
+    }
+    throw new ApiError(res.status, errMsg);
+  }
+
+  return (await res.json()) as SendChatResponse;
 };

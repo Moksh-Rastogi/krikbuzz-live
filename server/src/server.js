@@ -8,6 +8,7 @@ const app = require("./app");
 const connectDB = require("./config/db");
 const { initDemoMatch } = require("./services/matchService");
 const { scorePendingCompletedOvers } = require("./services/predictionService");
+const { setChatBroadcastHandler } = require("./services/chatService");
 const {
   startDemoSimulator,
   stopDemoSimulator,
@@ -16,6 +17,7 @@ const {
 const {
   initSocketServer,
   broadcastBall,
+  broadcastChatMessage,
   closeSocketServer,
 } = require("./realtime/socketServer");
 
@@ -25,6 +27,7 @@ const startServer = async () => {
   const server = http.createServer(app);
   initSocketServer(server);
   setBallBroadcastHandler(broadcastBall);
+  setChatBroadcastHandler(broadcastChatMessage);
 
   const connected = await connectDB();
 
