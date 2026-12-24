@@ -1,7 +1,7 @@
 const Ball = require("../models/Ball");
 const { DEFAULT_GEMINI_MODEL, generateText } = require("./geminiService");
 
-const DEFAULT_TIMEOUT_MS = 8000;
+const DEFAULT_TIMEOUT_MS = 10000;
 const MAX_COMMENTARY_LENGTH = 200;
 
 let commentaryBroadcastHandler = null;

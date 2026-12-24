@@ -280,15 +280,20 @@ const run = async () => {
       });
     });
     // Fire ball 16 immediately after socket connect event while replay query is in flight
+    let liveRaceSimPromise = Promise.resolve();
     liveRaceSock.once("connect", () => {
-      simulateNextDelivery(matchId, {
+      liveRaceSimPromise = simulateNextDelivery(matchId, {
         deliveryFn: makeFn({ runs: 1, extras: 0, extraType: "none", isLegal: true, comment: "Race ball 16" }),
         allowReset: false,
-      }).catch(() => {});
+      });
     });
     await liveRaceDone;
-    // Wait briefly so seq=16 definitely arrives if it wasn't inside replay
-    await new Promise((r) => setTimeout(r, 400));
+    await liveRaceSimPromise;
+    // Wait up to 2s only until the already-persisted seq=16 packet finishes arriving over loopback
+    const waitStart = Date.now();
+    while (!liveRaceSeqs.includes(16) && Date.now() - waitStart < 2000) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
     assert.deepStrictEqual(liveRaceSeqs, [11, 12, 13, 14, 15, 16]);
     record("5 & 6. Live ball during replay (unit + live Atlas)", true, `no gaps/dups/out-of-order -> ${JSON.stringify(liveRaceSeqs)}`);
 

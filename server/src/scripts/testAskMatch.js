@@ -13,6 +13,8 @@ const {
   setAskProviderOverride,
   INSUFFICIENT_DATA_ANSWER,
 } = require("../services/askMatchService");
+const { askRateLimiter } = require("../controllers/askController");
+const { createRollingRateLimiter } = require("../utils/chatRateLimiter");
 const { simulateNextDelivery } = require("../simulator/demoSimulator");
 
 const ts = Date.now();
@@ -44,14 +46,15 @@ const run = async () => {
 
   const origTimeout = process.env.AI_ASK_TIMEOUT_MS;
 
-  const postAsk = (question, mId = matchId) =>
+  const postAsk = (question, mId = matchId, headers = {}) =>
     fetch(`${base}/api/matches/${mId}/ask`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...headers },
       body: JSON.stringify(question === undefined ? {} : { question }),
     });
 
   try {
+    askRateLimiter.reset();
     // 1. Validation & 404
     assert.strictEqual((await postAsk(undefined)).status, 400);
     assert.strictEqual((await postAsk("   ")).status, 400);
@@ -103,6 +106,7 @@ const run = async () => {
     await simulateNextDelivery(matchId, { deliveryFn: makeDelivery(4, 0, "none", true, null, "FOUR down the ground!"), allowReset: false });
 
     // 3. Unsupported questions (not in MongoDB) -> cannot-answer WITHOUT calling LLM
+    askRateLimiter.reset();
     llmCalls = 0;
     for (const q of [
       "What is the stadium weather forecast?",
@@ -148,6 +152,7 @@ const run = async () => {
     record("4. Answerable question grounded in MongoDB facts", true, `answer="${b.answer}"`);
 
     // 5. Provider failures handled safely (timeout -> 504, empty -> 502, throw -> 502)
+    askRateLimiter.reset();
     process.env.AI_ASK_TIMEOUT_MS = "100";
     setAskProviderOverride(() => new Promise((res) => setTimeout(() => res("late"), 400)));
     assert.strictEqual((await postAsk("How many runs has India scored?")).status, 504);
@@ -161,8 +166,42 @@ const run = async () => {
     assert.strictEqual((await postAsk("How many runs has India scored?")).status, 502);
     record("5. Provider timeout/empty/exception safety", true, "504/502/502 handled cleanly");
 
-    // 6. Real Gemini API smoke test (optional diagnostic using configured key)
+    // 6. Per-IP Ask rate limiting (10/60s, 11th -> 429 w/ Retry-After, IP isolation, Gemini skipped, window reset)
+    askRateLimiter.reset();
+    if (origTimeout === undefined) delete process.env.AI_ASK_TIMEOUT_MS;
+    else process.env.AI_ASK_TIMEOUT_MS = origTimeout;
+    let askLimitLlmCalls = 0;
+    setAskProviderOverride(async () => {
+      askLimitLlmCalls += 1;
+      return "OK";
+    });
+    const ip1Headers = { "X-Forwarded-For": "203.0.113.10" };
+    const ip2Headers = { "X-Forwarded-For": "203.0.113.20" };
+    for (let i = 1; i <= 10; i += 1) {
+      const rr = await postAsk("How many runs has India scored?", matchId, ip1Headers);
+      assert.strictEqual(rr.status, 200, `Request #${i} should succeed`);
+    }
+    assert.strictEqual(askLimitLlmCalls, 10);
+    const blocked = await postAsk("How many runs has India scored?", matchId, ip1Headers);
+    assert.strictEqual(blocked.status, 429);
+    assert(Number(blocked.headers.get("retry-after")) >= 1, "Retry-After header must be set");
+    assert.strictEqual(askLimitLlmCalls, 10, "Rate-limited request MUST NOT call Gemini");
+    // Independent IP is unaffected
+    const otherIp = await postAsk("How many runs has India scored?", matchId, ip2Headers);
+    assert.strictEqual(otherIp.status, 200);
+    assert.strictEqual(askLimitLlmCalls, 11);
+    // Window reset unit verification
+    const winTest = createRollingRateLimiter({ windowMs: 60000, maxMessages: 10 });
+    for (let i = 0; i < 10; i += 1) {
+      assert.strictEqual(winTest.checkAndConsume("ip-x", 1000).allowed, true);
+    }
+    assert.strictEqual(winTest.checkAndConsume("ip-x", 60999).allowed, false);
+    assert.strictEqual(winTest.checkAndConsume("ip-x", 61001).allowed, true);
+    record("6. Per-IP rate limiting (10/60s, 429+Retry-After, IP isolation, Gemini skipped, reset)", true, "10->200, 11th->429, ip2->200");
+
+    // 7. Real Gemini API smoke test (optional diagnostic using configured key)
     if (process.env.GEMINI_API_KEY) {
+      askRateLimiter.reset();
       if (origTimeout === undefined) delete process.env.AI_ASK_TIMEOUT_MS;
       else process.env.AI_ASK_TIMEOUT_MS = origTimeout;
       setAskProviderOverride(null);

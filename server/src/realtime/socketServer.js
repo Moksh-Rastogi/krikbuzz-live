@@ -1,6 +1,7 @@
 const { Server } = require("socket.io");
 const Match = require("../models/Match");
 const Ball = require("../models/Ball");
+const { createCorsOriginValidator } = require("../utils/cors");
 
 const SOCKET_PATH = "/ws";
 const NON_NEGATIVE_INT_REGEX = /^\d+$/;
@@ -19,15 +20,6 @@ const replayInFlight = new Map(); // key -> Promise<Ball[]>
 
 // Bounded rolling metrics map keyed by `${matchId}:${innings}:${seq}`
 const eventMetrics = new Map();
-
-const getAllowedOrigins = () => {
-  const raw = process.env.CLIENT_URL || "http://localhost:3000";
-  const origins = raw
-    .split(",")
-    .map((o) => o.trim())
-    .filter(Boolean);
-  return origins.length === 1 ? origins[0] : origins;
-};
 
 const getMatchRoom = (matchId) => `match:${matchId}`;
 
@@ -224,7 +216,7 @@ const initSocketServer = (httpServer) => {
   const io = new Server(httpServer, {
     path: SOCKET_PATH,
     cors: {
-      origin: getAllowedOrigins(),
+      origin: createCorsOriginValidator(),
       methods: ["GET", "POST"],
       credentials: true,
     },
@@ -367,6 +359,7 @@ const broadcastBall = ({
   const broadcastAt = Date.now();
 
   const payload = {
+    type: "ball",
     matchId,
     seq: ball.seq,
     innings: ball.innings,

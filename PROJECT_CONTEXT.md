@@ -94,7 +94,8 @@ krikbuzz-live/
 │   │   │   ├── ballGenerator.js
 │   │   │   └── demoSimulator.js
 │   │   ├── utils/
-│   │   │   └── chatRateLimiter.js
+│   │   │   ├── chatRateLimiter.js
+│   │   │   └── cors.js
 │   │   ├── app.js
 │   │   └── server.js
 │   ├── .env
@@ -265,6 +266,7 @@ krikbuzz-live/
 - **Live Event (`"ball"`, ~`539B` JSON payload, single broadcast per persisted ball)**:
   ```json
   {
+    "type": "ball",
     "matchId": "demo",
     "seq": 10,
     "innings": 1,
@@ -467,7 +469,14 @@ npm run dev
     - `npm run test:a11y` → **10/10 PASSED**; `npx tsc --noEmit` → **PASS**; `npm run lint` → **PASS**; `npm run build` → **PASS**.
     - **Headless Chrome & Microsoft Edge E2E (CDP w/ injected mock SpeechRecognition/SpeechSynthesis + live backend/Gemini)** → **BOTH PASS**: unified composer structure & placeholder, mic start/listening banner, transcription inserted without auto-submit, user edit + mic stop, permission-denied error handling, live Gemini answers via both voice+Send and `Shift+Enter`/Enter, TTS play/switch-cancel/stop, `320×568` zero horizontal overflow, and unsupported-browser graceful fallback.
     - **Production note**: Web Speech API requires HTTPS (secure context) in production, user microphone permission, and is not supported uniformly across all browsers (notably Firefox desktop); text input remains the universal fallback.
-  - **Day 4 Readiness**: **M1–M7 and Bonus Voice-Enabled Ask the Match are COMPLETE (Chrome & Edge verified); remaining optional items are `testReplay.js:291` timing flake, public Ask rate limiting, and Firefox/manual-mic/screen-reader checks.**
+    - **Day 4, Phase 2 Critical Fixes & Test Reliability (2026-12-24)**:
+      - Added `type: "ball"` to Socket.IO `ball` event payload in `server/src/realtime/socketServer.js` (`broadcastBall`) and added strict `payload.type === "ball"` + positive-integer `seq` assertions in `server/src/scripts/loadTestSocket.js`.
+      - Created shared `server/src/utils/cors.js` (`getAllowedOrigins`, `createCorsOriginValidator`) supporting single and comma-separated trimmed `CLIENT_URL` origins, allowing requests without `Origin`, and rejecting unapproved origins without wildcard+credentials. Wired into both `server/src/app.js` and `server/src/realtime/socketServer.js`.
+      - Fixed flaky `server/src/scripts/testReplay.js:291` by awaiting the `simulateNextDelivery` promise (polling only until the loopback socket packet arrives, no fixed 400ms sleep) — verified **3/3 consecutive clean `7/7` runs**.
+      - Added lightweight in-memory per-IP rate limiting to `POST /api/matches/:id/ask` in `server/src/controllers/askController.js` reusing `createRollingRateLimiter` (**10 requests / 60s** configurable via `ASK_RATE_LIMIT_MAX` / `ASK_RATE_LIMIT_WINDOW_MS`, returns `429` + `Retry-After` before calling MongoDB/Gemini, `app.set("trust proxy", 1)` for proxy client IPs; single-instance MVP scope). Added step 6 in `server/src/scripts/testAskMatch.js`.
+      - Aligned `AI_COMMENTARY_TIMEOUT_MS=10000` in `server/.env` and `server/.env.example`, and bumped `DEFAULT_TIMEOUT_MS` to `10000` in `server/src/services/aiCommentaryService.js`.
+      - **Verification (`2026-12-24`)**: `testCors.js` **3/3**, `test:ws` **8/8** (`50/50` in `74ms`, `type="ball"` valid, `min=1ms avg=3.74ms p95=6ms max=11ms`, manual `max=4ms`), `test:replay` **3× `7/7`**, `test:commentary` **6/6** (sim `222ms` vs `700ms` AI), `test:ask` **6/6** (+ live HTTP `200`), `test:chat` **9/9** (note: transient live Gemini `provider_http_503` on criticism check failed safely with `moderation_unavailable`; threat blocked as `threat`), `test:predictions` **10/10**, `test:leaderboard` **5/5**, `client/` `tsc` / `eslint` / `next build` **PASS**.
+  - **Day 4 Readiness**: **Phase 2 complete — all automated backend/frontend/50-client checks green. Ready for Phase 3 (final demo rehearsal) and Phase 4 (deployment).**
 - **Known Limitations (Chat MVP)**:
   - Rolling 10s chat rate limiter is in-memory per Node process (would use Redis for multi-instance horizontal scaling).
   - Moderation now uses a two-layer pipeline: Layer 1 local fast filter (spam/keywords/leetspeak) + Layer 2 Gemini AI semantic moderation (`AI_MODERATION_TIMEOUT_MS=6000`). If Gemini is unavailable, chat fails safely with HTTP `503` (unchecked messages are never saved or broadcast).

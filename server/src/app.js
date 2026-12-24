@@ -5,12 +5,16 @@ const cookieParser = require("cookie-parser");
 const healthRoutes = require("./routes/health.routes");
 const authRoutes = require("./routes/authRoutes");
 const matchRoutes = require("./routes/matchRoutes");
+const { createCorsOriginValidator } = require("./utils/cors");
 
 const app = express();
 
+// Respect first reverse proxy hop (Render/Railway/etc.) so req.ip reflects real client IP.
+app.set("trust proxy", 1);
+
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || "http://localhost:3000",
+    origin: createCorsOriginValidator(),
     credentials: true,
   })
 );

@@ -164,6 +164,7 @@ const runLoadTest = async () => {
       seen: new Set(),
       duplicates: 0,
       outOfOrder: 0,
+      invalidContract: 0,
       lastSeqByInnings: {},
     }));
 
@@ -198,6 +199,9 @@ const runLoadTest = async () => {
         });
 
         const record = perClient[idx];
+        if (payload.type !== "ball" || !Number.isInteger(payload.seq) || payload.seq < 1) {
+          record.invalidContract += 1;
+        }
         if (record.seen.has(key)) {
           record.duplicates += 1;
         } else {
@@ -286,6 +290,7 @@ const runLoadTest = async () => {
     let totalReceived = 0;
     let totalDuplicates = 0;
     let totalOutOfOrder = 0;
+    let totalInvalidContract = 0;
     const allDeliveryLatencies = [];
     const allPersistToClientLatencies = [];
     const targetKeySet = new Set(eventKeysOrder);
@@ -293,6 +298,7 @@ const runLoadTest = async () => {
     for (const c of perClient) {
       totalDuplicates += c.duplicates;
       totalOutOfOrder += c.outOfOrder;
+      totalInvalidContract += c.invalidContract;
       for (const e of c.events) {
         if (targetKeySet.has(e.key)) {
           totalReceived += 1;
@@ -308,6 +314,7 @@ const runLoadTest = async () => {
     const deliveryStats = calcStats(allDeliveryLatencies);
     const persistToClientStats = calcStats(allPersistToClientLatencies);
 
+    assert.strictEqual(totalInvalidContract, 0, `Detected ${totalInvalidContract} ball events violating {type:"ball", seq:int}`);
     assert.strictEqual(missingCount, 0, `Missing ${missingCount} client deliveries`);
     assert.strictEqual(totalDuplicates, 0, `Detected ${totalDuplicates} duplicate events`);
     assert.strictEqual(totalOutOfOrder, 0, `Detected ${totalOutOfOrder} out-of-order events`);
@@ -318,7 +325,7 @@ const runLoadTest = async () => {
     );
 
     console.log(
-      `PASS | 4. 50-client live broadcast — ${totalReceived}/${expectedTotal} delivered, 0 missing, 0 duplicates, 0 out-of-order, payload=${samplePayloadBytes}B`
+      `PASS | 4. 50-client live broadcast — ${totalReceived}/${expectedTotal} delivered, type="ball" & int seq valid, 0 missing, 0 duplicates, 0 out-of-order, payload=${samplePayloadBytes}B`
     );
     console.log(
       `PASS | 5. Delivery latency (broadcast->client) — min=${deliveryStats.min}ms avg=${deliveryStats.avg}ms p95=${deliveryStats.p95}ms max=${deliveryStats.max}ms within1000ms=${within1000Total}/${expectedTotal}`
@@ -420,6 +427,8 @@ const runLoadTest = async () => {
       const timer = setTimeout(() => reject(new Error("Manual broadcast did not reach all 50 clients")), 5000);
       clients.forEach((sock, i) => {
         sock.once("ball", (p) => {
+          assert.strictEqual(p.type, "ball", "Manual broadcast must include type='ball'");
+          assert(Number.isInteger(p.seq) && p.seq >= 1, "Manual broadcast seq must be positive integer");
           manualReceived.add(`${i}:${Date.now() - p.broadcastAt}`);
           if (manualReceived.size === CLIENT_COUNT) {
             clearTimeout(timer);
