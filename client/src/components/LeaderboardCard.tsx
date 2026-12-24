@@ -130,13 +130,13 @@ export function LeaderboardCard({
       </div>
 
       {isLoading ? (
-        <div className="space-y-2.5 px-4 py-5 sm:px-6">
+        <div className="space-y-2.5 px-4 py-5 sm:px-6" aria-busy="true" aria-label="Loading leaderboard">
           <div className="h-9 animate-pulse rounded-lg bg-slate-100" />
           <div className="h-9 animate-pulse rounded-lg bg-slate-100" />
           <div className="h-9 animate-pulse rounded-lg bg-slate-100" />
         </div>
       ) : error ? (
-        <div className="px-4 py-8 text-center sm:px-6">
+        <div role="alert" className="px-4 py-8 text-center sm:px-6">
           <p className="text-sm font-medium text-red-700">
             Could not load leaderboard
           </p>

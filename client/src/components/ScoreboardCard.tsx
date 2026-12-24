@@ -1,5 +1,6 @@
 "use client";
 
+import { getBallAriaLabel } from "@/services/ballLabels";
 import type { BallRecord, ConnectionState, MatchSummary } from "@/services/types";
 import { ConnectionBadge } from "./ConnectionBadge";
 
@@ -126,6 +127,10 @@ export function ScoreboardCard({
                 ({score.overs} ov)
               </span>
             </div>
+            {/* Screen-reader live region announces only meaningful score/wicket/over changes */}
+            <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+              {`${battingName} ${score.runs} for ${score.wickets} in ${score.overs} overs`}
+            </p>
           </div>
 
           <div className="grid grid-cols-3 gap-2 sm:flex sm:gap-3">
@@ -192,16 +197,19 @@ export function ScoreboardCard({
           {recentBalls.length === 0 ? (
             <p className="text-xs text-slate-400">No deliveries bowled yet.</p>
           ) : (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5" role="list" aria-label="Recent deliveries">
               {recentBalls.map((ball) => {
                 const pill = getBallPill(ball);
+                const label = getBallAriaLabel(ball);
                 return (
                   <span
                     key={`${ball.innings}:${ball.seq}`}
-                    title={`Inn ${ball.innings} · ${ball.over}.${ball.ball} · #${ball.seq}`}
+                    role="listitem"
+                    aria-label={label}
+                    title={`Inn ${ball.innings} · ${ball.over}.${ball.ball} · #${ball.seq} — ${label}`}
                     className={`inline-flex h-8 min-w-8 items-center justify-center rounded-full border px-1.5 text-xs font-bold tabular-nums ${pill.className}`}
                   >
-                    {pill.label}
+                    <span aria-hidden="true">{pill.label}</span>
                   </span>
                 );
               })}

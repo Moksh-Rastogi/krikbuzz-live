@@ -99,6 +99,8 @@ export function AskMatchCard({
               maxLength={MAX_LENGTH}
               value={question}
               disabled={isLoading}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? "ask-match-error" : undefined}
               onChange={(e) => {
                 setQuestion(e.target.value);
                 if (error) setError(null);
@@ -110,26 +112,39 @@ export function AskMatchCard({
           <button
             type="submit"
             disabled={isLoading || !question.trim()}
-            className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className="min-h-[40px] shrink-0 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isLoading ? "Asking..." : "Ask"}
           </button>
         </form>
 
         {isLoading && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600"
+          >
             Checking match records and generating a grounded answer...
           </div>
         )}
 
         {error && !isLoading && (
-          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700">
+          <div
+            id="ask-match-error"
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700"
+          >
             {error}
           </div>
         )}
 
         {answer && !isLoading && (
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-4 py-3">
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-4 py-3"
+          >
             {lastQuestion && (
               <p className="text-[11px] font-medium text-indigo-700">
                 Q: {lastQuestion}

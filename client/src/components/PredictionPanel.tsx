@@ -229,6 +229,7 @@ export function PredictionPanel({
               <button
                 key={tab.over}
                 type="button"
+                aria-pressed={isActive}
                 onClick={() => handleSelectOver(tab.over)}
                 className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                   isActive
@@ -311,7 +312,11 @@ export function PredictionPanel({
         {/* B. Submitted (still open before over starts) */}
         {displayState === "submitted" && existingPrediction && (
           <div className="mt-4 space-y-3">
-            <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs font-medium text-sky-900">
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs font-medium text-sky-900"
+            >
               {successMessage ||
                 `Prediction recorded: ${existingPrediction.bucket} runs for Innings ${innings}, Over ${activeOver + 1}. Waiting for the over to complete.`}
             </div>
@@ -347,7 +352,11 @@ export function PredictionPanel({
         {/* C. Locked */}
         {displayState === "locked" && (
           <div className="mt-4 space-y-3">
-            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900"
+            >
               Predictions are closed for this over.
               {existingPrediction
                 ? ` Your locked prediction: ${existingPrediction.bucket} runs (awaiting over completion).`
@@ -388,6 +397,7 @@ export function PredictionPanel({
                   <button
                     key={opt.value}
                     type="button"
+                    aria-pressed={isSelected}
                     disabled={isSubmitting}
                     onClick={() => {
                       setSelectedBucket(opt.value);
@@ -413,7 +423,10 @@ export function PredictionPanel({
             </div>
 
             {submitError && (
-              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+              >
                 {submitError}
               </div>
             )}

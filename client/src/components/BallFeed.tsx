@@ -1,5 +1,6 @@
 "use client";
 
+import { getBallAnnouncement, getBallAriaLabel } from "@/services/ballLabels";
 import type { BallRecord } from "@/services/types";
 
 interface BallFeedProps {
@@ -60,6 +61,8 @@ const getDeliveryBadge = (
 export function BallFeed({ balls, innings }: BallFeedProps) {
   // Show newest deliveries at the top while keeping underlying array ascending.
   const ordered = [...balls].reverse();
+  const latestBall = ordered[0] || null;
+  const latestAnnouncement = latestBall ? getBallAnnouncement(latestBall) : "";
 
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -70,6 +73,11 @@ export function BallFeed({ balls, innings }: BallFeedProps) {
         <span className="text-xs font-medium tabular-nums text-slate-500">
           Innings {innings} · {balls.length} {balls.length === 1 ? "ball" : "balls"}
         </span>
+      </div>
+
+      {/* Announce only the latest delivery/commentary line instead of re-reading the full list */}
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {latestAnnouncement}
       </div>
 
       {ordered.length === 0 ? (
@@ -93,9 +101,11 @@ export function BallFeed({ balls, innings }: BallFeedProps) {
                     {ball.over}.{ball.ball}
                   </span>
                   <span
+                    role="img"
+                    aria-label={getBallAriaLabel(ball)}
                     className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold tabular-nums ${style.badgeClass}`}
                   >
-                    {style.label}
+                    <span aria-hidden="true">{style.label}</span>
                   </span>
                 </div>
 

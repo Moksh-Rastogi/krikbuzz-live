@@ -9,6 +9,8 @@ Initial full-stack foundation for `krikbuzz-live`, consisting of a Next.js (Type
 ```text
 krikbuzz-live/
 ├── client/
+│   ├── scripts/
+│   │   └── testBallLabels.mjs
 │   ├── src/
 │   │   ├── app/
 │   │   │   ├── matches/
@@ -32,6 +34,7 @@ krikbuzz-live/
 │   │   │   └── ScoreboardCard.tsx
 │   │   └── services/
 │   │       ├── authApi.ts
+│   │       ├── ballLabels.ts
 │   │       ├── matchApi.ts
 │   │       ├── matchSocket.ts
 │   │       ├── replayBuffer.ts
@@ -444,8 +447,19 @@ npm run dev
     5. **[LOW] `aiCommentaryService.js`**: No per-ball dedup set (`matchId:innings:seq`) against accidental duplicate invocations.
     6. **[LOW] `LiveMatchView.tsx` / `PredictionPanel.tsx`**: `predictions`/`chatMessages` aren't cleared on logout/user-switch until re-fetch; initial loading flag not set on login; `FanChatCard` doesn't auto-refetch missed messages on socket reconnect; `selectedTargetOver` isn't reset on innings change.
     7. **[LOW] `POST /api/matches/:id/ask`**: Unauthenticated and without rate limiting — protect Gemini quota before Day 4 public deployment.
-  - **Interactive Browser QA**: `NOT TESTED` (Chrome remote debugging `DevToolsActivePort` not enabled; 3-profile browser test remains a Day 4 pre-deploy check).
-  - **Day 4 Readiness**: **Ask the Match is now GREEN; remaining pre-deploy items are `AI_COMMENTARY_TIMEOUT_MS`, `testReplay.js` timing flake, and 3-browser UI verification.**
+  - **M7 Product Quality & Accessibility (`client/`)**:
+    - Created `client/src/services/ballLabels.ts` exporting defensive dynamic `getBallAriaLabel(ball)` and `getBallAnnouncement(ball)` helpers (covers dots, singular/plural runs, 4s, 6s, wides, no-balls with/without bat runs, byes, leg byes, penalties, wickets with kind/playerOut/extras, and null/unexpected inputs).
+    - Upgraded `AuthModal.tsx` with `Escape` close (blocked while `isSubmitting`), `Tab`/`Shift+Tab` focus trap, initial focus on first input, focus restoration to the triggering element on close/unmount, `aria-describedby="auth-modal-description"`, `aria-pressed` on mode switches, `role="alert"` error linked via `aria-describedby` & `aria-invalid`, and mobile-safe scroll (`max-h-[calc(100dvh-2rem)] overflow-y-auto`).
+    - Added ARIA live regions & alerts without noisy full-list re-reads: `ScoreboardCard.tsx` (`sr-only` polite score status + `role="list"`/`role="listitem"` ball pills with dynamic `aria-label` and `aria-hidden` glyphs, non-focusable), `ConnectionBadge.tsx` (`role="status" aria-live="polite"`), `BallFeed.tsx` (`sr-only` polite latest-ball announcement + `role="img" aria-label` badges), `FanChatCard.tsx` (`sr-only` polite newest-message announcement, `role="alert"` errors linked to input, `aria-busy` skeleton, `min-h-[40px]` button), `PredictionPanel.tsx` (`aria-pressed`, `role="status"`, `role="alert"`), `AskMatchCard.tsx` (`role="status"`, `role="alert"` linked to input, `min-h-[40px]` button), `LeaderboardCard.tsx` & `MyPredictionsCard.tsx` (`aria-busy`, `role="alert"`), and `LiveMatchView.tsx` (semantic `<header>`, `<nav>`, `<main>`, `<footer>`, `aria-busy`, `role="alert"`, `role="status"`).
+    - Added global `:focus-visible` outlines in `client/src/app/globals.css`.
+    - Added automated test `client/scripts/testBallLabels.mjs` (`npm run test:a11y`, `10/10 PASSED`).
+  - **M7 Cross-Browser & Responsive Verification (2026-12-24)**:
+    - `npm run test:a11y` → **10/10 PASSED**; `npx tsc --noEmit` → **PASS**; `npm run lint` → **PASS**; `npm run build` (Next.js `16.5.3` Turbopack) → **PASS**.
+    - **Google Chrome (headless CDP)** → **PASS**: landmarks (`header/nav/main/footer`), `h1=1`, `h2=6`, polite live regions, valid dynamic ball-pill `aria-label`s (non-focusable), `AuthModal` initial focus (`#auth-email`), `Tab`/`Shift+Tab` trap (10× each), `320×568` modal fits (`288×352`, no overflow), `Escape` closes & restores focus to `"Sign In"`.
+    - **Microsoft Edge (headless CDP)** → **PASS**: same full verification including live Socket.IO pill updates (`["Dot ball, no run", "Four runs", "2 runs scored"]`).
+    - **6 Viewports checked (Chrome & Edge)**: `320×568`, `375×812`, `430×932`, `768×1024`, `1366×768`, `1920×1080` → **0 horizontal overflow on all 6 viewports in both browsers**.
+    - **Not tested**: Firefox (not installed on this machine) and manual NVDA/JAWS/VoiceOver audio playback.
+  - **Day 4 Readiness**: **M5 & M7 are COMPLETE (available browsers verified); remaining pre-deploy items are `testReplay.js:291` timing flake, public Ask rate limiting, and optional Firefox/screen-reader audio checks.**
 - **Known Limitations (Chat MVP)**:
   - Rolling 10s chat rate limiter is in-memory per Node process (would use Redis for multi-instance horizontal scaling).
   - Moderation now uses a two-layer pipeline: Layer 1 local fast filter (spam/keywords/leetspeak) + Layer 2 Gemini AI semantic moderation (`AI_MODERATION_TIMEOUT_MS=6000`). If Gemini is unavailable, chat fails safely with HTTP `503` (unchecked messages are never saved or broadcast).

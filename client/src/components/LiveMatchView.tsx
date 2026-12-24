@@ -523,7 +523,11 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
 
   if (isLoading) {
     return (
-      <main className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-6 sm:py-8">
+      <main
+        aria-busy="true"
+        aria-label="Loading live match"
+        className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-6 sm:py-8"
+      >
         <div className="h-56 animate-pulse rounded-2xl border border-slate-200 bg-white p-6">
           <div className="h-5 w-48 rounded bg-slate-200" />
           <div className="mt-6 h-10 w-40 rounded bg-slate-200" />
@@ -544,7 +548,10 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
   if (loadError || !match) {
     return (
       <main className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-12">
-        <div className="rounded-2xl border border-red-200 bg-white p-6 text-center shadow-sm">
+        <div
+          role="alert"
+          className="rounded-2xl border border-red-200 bg-white p-6 text-center shadow-sm"
+        >
           <p className="text-base font-semibold text-red-700">
             Unable to load live match
           </p>
@@ -572,9 +579,12 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 py-4 sm:gap-5 sm:px-4 sm:py-6">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+      <header className="flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-2">
-          <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-xs font-extrabold text-white">
+          <span
+            aria-hidden="true"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-xs font-extrabold text-white"
+          >
             KB
           </span>
           <span className="text-sm font-bold tracking-tight text-slate-900">
@@ -582,7 +592,7 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <nav aria-label="Account and connection controls" className="flex flex-wrap items-center gap-2">
           {isAuthenticated && user ? (
             <>
               <span className="hidden text-xs font-medium text-slate-600 sm:inline">
@@ -591,7 +601,7 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
               <button
                 type="button"
                 onClick={logout}
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50"
+                className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50"
               >
                 Sign Out
               </button>
@@ -600,7 +610,7 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
+              className="min-h-[34px] rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
             >
               Sign In
             </button>
@@ -609,29 +619,40 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
           <button
             type="button"
             onClick={handleToggleConnection}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50"
+            className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50"
           >
             {connectionState === "connected" || connectionState === "connecting"
               ? "Disconnect"
               : "Reconnect"}
           </button>
-        </div>
-      </div>
+        </nav>
+      </header>
 
       {connectionState === "reconnecting" && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-800">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-800"
+        >
           Connection interrupted. Reconnecting and recovering any missed deliveries...
         </div>
       )}
 
       {connectionState === "disconnected" && (
-        <div className="rounded-xl border border-slate-300 bg-slate-100 px-4 py-2.5 text-xs font-medium text-slate-700">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-slate-300 bg-slate-100 px-4 py-2.5 text-xs font-medium text-slate-700"
+        >
           Live updates paused. Click Reconnect to recover missed deliveries.
         </div>
       )}
 
       {connectionState === "error" && connectionDetail && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700"
+        >
           {connectionDetail}
         </div>
       )}
@@ -696,6 +717,10 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
       />
 
       <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+
+      <footer className="px-2 pb-4 pt-2 text-center text-xs text-slate-500">
+        Krikbuzz Live · Real-time cricket scores, predictions, moderated chat &amp; grounded AI
+      </footer>
     </main>
   );
 }

@@ -110,6 +110,14 @@ export function FanChatCard({
 
   const isDisconnected =
     connectionState === "disconnected" || connectionState === "reconnecting";
+  const latestMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const latestChatAnnouncement = latestMessage
+    ? `${
+        currentUserId && latestMessage.userId === currentUserId
+          ? "You"
+          : latestMessage.username
+      }: ${latestMessage.message}`
+    : "";
 
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -153,23 +161,32 @@ export function FanChatCard({
       ) : (
         <>
           {isDisconnected && (
-            <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800 sm:px-6">
+            <div
+              role="status"
+              aria-live="polite"
+              className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800 sm:px-6"
+            >
               {connectionState === "reconnecting"
                 ? "Reconnecting to live chat..."
                 : "Live chat disconnected. Messages may be delayed until reconnected."}
             </div>
           )}
 
+          {/* Announce only the newest incoming chat message politely */}
+          <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+            {latestChatAnnouncement}
+          </div>
+
           {/* Message history */}
           <div className="h-72 overflow-y-auto px-4 py-3 sm:px-6">
             {isLoading ? (
-              <div className="space-y-2.5 py-2">
+              <div className="space-y-2.5 py-2" aria-busy="true" aria-label="Loading chat messages">
                 <div className="h-11 w-3/4 animate-pulse rounded-xl bg-slate-100" />
                 <div className="ml-auto h-11 w-2/3 animate-pulse rounded-xl bg-slate-100" />
                 <div className="h-11 w-4/5 animate-pulse rounded-xl bg-slate-100" />
               </div>
             ) : error ? (
-              <div className="flex h-full flex-col items-center justify-center text-center">
+              <div role="alert" className="flex h-full flex-col items-center justify-center text-center">
                 <p className="text-sm font-medium text-red-700">
                   Unable to load chat history
                 </p>
@@ -251,6 +268,8 @@ export function FanChatCard({
           >
             {sendError && (
               <div
+                id="fan-chat-send-error"
+                role="alert"
                 className={`mb-2.5 rounded-lg border px-3 py-2 text-xs font-medium ${
                   sendError.kind === "moderation"
                     ? "border-red-200 bg-red-50 text-red-700"
@@ -264,7 +283,7 @@ export function FanChatCard({
             )}
 
             <div className="flex items-end gap-2">
-              <div className="flex-1">
+              <div className="min-w-0 flex-1">
                 <label htmlFor="fan-chat-input" className="sr-only">
                   Send a chat message
                 </label>
@@ -274,6 +293,8 @@ export function FanChatCard({
                   maxLength={MAX_LENGTH}
                   value={draft}
                   disabled={isSending}
+                  aria-invalid={Boolean(sendError)}
+                  aria-describedby={sendError ? "fan-chat-send-error" : undefined}
                   onChange={(e) => {
                     setDraft(e.target.value);
                     if (sendError) setSendError(null);
@@ -288,7 +309,7 @@ export function FanChatCard({
               <button
                 type="submit"
                 disabled={isSending || !draft.trim()}
-                className="mb-4 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                className="mb-4 min-h-[40px] shrink-0 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isSending ? "Sending..." : "Send"}
               </button>

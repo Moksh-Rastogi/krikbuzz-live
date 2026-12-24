@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { loginUser, signupUser } from "@/services/authApi";
 import { useAuth } from "./AuthContext";
 
@@ -8,6 +8,15 @@ interface AuthModalProps {
   open: boolean;
   onClose: () => void;
 }
+
+const FOCUSABLE_SELECTOR = [
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'a[href]',
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
 
 export function AuthModal({ open, onClose }: AuthModalProps) {
   const { setSession } = useAuth();
@@ -17,6 +26,92 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
   const [password, setPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousActiveRef = useRef<HTMLElement | null>(null);
+  const isSubmittingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    isSubmittingRef.current = isSubmitting;
+  }, [isSubmitting]);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    previousActiveRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const dialogEl = dialogRef.current;
+    const focusInitial = () => {
+      if (!dialogEl) return;
+      const firstInput = dialogEl.querySelector<HTMLElement>("input:not([disabled])");
+      if (firstInput) {
+        firstInput.focus();
+        return;
+      }
+      const firstFocusable = dialogEl.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      firstFocusable?.focus();
+    };
+
+    const rafId = window.requestAnimationFrame(focusInitial);
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (!isSubmittingRef.current) {
+          event.preventDefault();
+          onCloseRef.current();
+        }
+        return;
+      }
+
+      if (event.key === "Tab" && dialogEl) {
+        const focusable = Array.from(
+          dialogEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+        ).filter((el) => el.offsetParent !== null);
+
+        if (focusable.length === 0) {
+          event.preventDefault();
+          return;
+        }
+
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement;
+
+        if (!dialogEl.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+          return;
+        }
+
+        if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      document.removeEventListener("keydown", handleKeyDown);
+      const prev = previousActiveRef.current;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -60,14 +155,18 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
+      aria-describedby="auth-modal-description"
     >
-      <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6">
+      <div
+        ref={dialogRef}
+        className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6"
+      >
         <div className="flex items-start justify-between gap-2">
           <div>
             <h2 id="auth-modal-title" className="text-lg font-bold text-slate-900">
               {mode === "login" ? "Sign in to Krikbuzz Live" : "Create a fan account"}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
+            <p id="auth-modal-description" className="mt-0.5 text-xs text-slate-500">
               {mode === "login"
                 ? "Predict upcoming overs and climb the leaderboard."
                 : "New accounts are created as fans and can start predicting right away."}
@@ -76,8 +175,9 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
           <button
             type="button"
             onClick={onClose}
+            disabled={isSubmitting}
             aria-label="Close dialog"
-            className="rounded-lg px-2 py-1 text-sm text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className="rounded-lg px-2 py-1 text-sm text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
           >
             ✕
           </button>
@@ -86,6 +186,7 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
         <div className="mt-4 grid grid-cols-2 rounded-xl bg-slate-100 p-1 text-xs font-semibold">
           <button
             type="button"
+            aria-pressed={mode === "login"}
             onClick={() => handleSwitchMode("login")}
             className={`rounded-lg py-1.5 transition-colors ${
               mode === "login"
@@ -97,6 +198,7 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
           </button>
           <button
             type="button"
+            aria-pressed={mode === "signup"}
             onClick={() => handleSwitchMode("signup")}
             className={`rounded-lg py-1.5 transition-colors ${
               mode === "signup"
@@ -118,6 +220,8 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
                 id="auth-name"
                 type="text"
                 required
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? "auth-form-error" : undefined}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Your name"
@@ -135,6 +239,8 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
               type="email"
               required
               autoComplete="email"
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? "auth-form-error" : undefined}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="fan@example.com"
@@ -152,6 +258,8 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
               required
               minLength={6}
               autoComplete={mode === "login" ? "current-password" : "new-password"}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? "auth-form-error" : undefined}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="At least 6 characters"
@@ -160,7 +268,11 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
           </div>
 
           {error && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+            <div
+              id="auth-form-error"
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+            >
               {error}
             </div>
           )}

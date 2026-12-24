@@ -43,6 +43,9 @@ export function ConnectionBadge({ state, detail }: ConnectionBadgeProps) {
 
   return (
     <span
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
       title={detail || cfg.label}
       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${cfg.badgeClass}`}
     >
