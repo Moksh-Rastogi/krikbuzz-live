@@ -1,63 +1,86 @@
 # Krikbuzz Live
 
-Full-stack live cricket scoring and ball-by-ball replay platform built with **Next.js (TypeScript)**, **Node.js / Express / MongoDB (Mongoose)**, and **Socket.IO**.
+Full-stack live cricket scoring, ball-by-ball replay, fan predictions, leaderboard, moderated fan chat, and Gemini-powered AI commentary & Q&A platform built with **Next.js 16 (TypeScript)**, **Node.js / Express 5 / MongoDB (Mongoose 9)**, **Socket.IO**, and **`@google/genai`**.
 
 ---
 
 ## Progress Summary
 
 ### Completed — Day 1 (Backend Foundation & Simulator)
-- **Project Scaffold & Modular Architecture**: Set up `client/` (Next.js App Router, TypeScript, Tailwind CSS) and `server/` (Express 5, Mongoose 9, CommonJS) with modular folders.
+- **Project Scaffold & Modular Architecture**: `client/` (Next.js App Router, TypeScript, Tailwind CSS 4) and `server/` (Express 5, Mongoose 9, CommonJS) with modular folders.
 - **Database & Configuration**:
-  - Configured `dotenv` and connected **MongoDB Atlas** via Mongoose ([server/src/config/db.js](server/src/config/db.js)) with an automatic public DNS (`8.8.8.8`, `1.1.1.1`) fallback for local `querySrv` DNS issues.
-  - Added health check endpoint `GET /api/health` returning `{"status":"ok"}`.
+  - `dotenv` loads `server/.env` at the top of [server/src/server.js](server/src/server.js) before service imports.
+  - Connected **MongoDB Atlas** via Mongoose ([server/src/config/db.js](server/src/config/db.js)) with an automatic public DNS (`8.8.8.8`, `1.1.1.1`) fallback for local `querySrv` DNS issues.
+  - Health endpoint `GET /api/health` returning exact `{"status":"ok"}`.
 - **Authentication & Role-Based Access Control (RBAC)**:
-  - `User` Mongoose model with `bcryptjs` password hashing (`select: false`, stripped from JSON responses) and `fan` / `admin` roles.
-  - Public signup (`POST /api/auth/signup`) validates inputs, prevents duplicate emails (`409`), and always enforces `role: "fan"`.
+  - `User` model with `bcryptjs` password hashing (`select: false`, redacted from JSON) and `fan` / `admin` roles (unique email index `email_1`).
+  - Public signup (`POST /api/auth/signup`) validates inputs, rejects duplicate emails (`409`), and always enforces `role: "fan"`.
   - Login (`POST /api/auth/login`) verifies password and issues signed JWTs (`id`, `role`, expiry from env).
   - `protect` and `adminOnly` middleware for Bearer JWT verification and server-side role enforcement.
   - Idempotent admin seed script (`npm run seed:admin`) reading credentials from environment variables (never hardcoded).
 - **Match & Ball Models**:
   - `Match` model using string `_id` (demo match ID: `demo`).
-  - `Ball` model with strictly increasing `seq`, `innings`, `over`, `ball`, `runs`, `extras`, `extraType`, `isLegal`, `wicket`, and a unique compound index on `{ matchId: 1, innings: 1, seq: 1 }`.
+  - `Ball` model with strictly increasing `seq`, `innings`, `over` (0-indexed), `ball`, `runs`, `extras`, `extraType`, `isLegal`, `wicket`, and unique compound index `uniq_match_innings_seq` on `{ matchId: 1, innings: 1, seq: 1 }`.
   - Idempotent `initDemoMatch()` initializer invoked on server startup.
-- **Always-Live Demo Cricket Simulator**:
-  - Weighted delivery generator supporting dots, 1/2/3/4/6 runs, wides, no-balls, and wickets with commentary.
-  - Continuous background simulator for `demo` (`2.5s` default interval, ≤ 3s cadence) persisting every delivery with increasing `seq`.
-  - Automatically transitions to innings 2 after 10 wickets or overs exhausted, marks the match completed, and resets cleanly for indefinite live play.
+- **Always-Live Demo Cricket Simulator & Matches REST APIs**:
+  - Continuous background simulator for `demo` (`2.5s` default interval, ≤ 3s cadence) handling dots, 1/2/3/4/6 runs, wides, no-balls, wickets, 10-wicket/overs-limit innings transitions, match completion, and indefinite cycle resets.
   - Aggregation-based scoreboard service deriving runs, wickets, legal balls, overs, run rate, and extras strictly from persisted `Ball` records.
-- **Matches & Replay REST APIs**:
-  - `GET /api/matches` — returns all matches with scores derived from persisted `Ball` records.
-  - `GET /api/matches/:id/balls?since=:seq` — replays stored balls with `seq > since` in ascending order (`{ balls: [...] }`), supporting optional `?innings=1|2`.
-  - `POST /api/matches/:id/simulate` — admin-only manual delivery trigger returning `201` with `{ message, ball, score, match, transitioned }`.
-- **Concurrency & Hardening**:
-  - Per-match FIFO async mutex (`withMatchLock`) so admin manual simulation queues cleanly alongside the live auto-simulator instead of returning `409` (background ticks skip cleanly if busy).
-  - Fixed edge cases: malformed JSON → `400`, non-ObjectId JWT → `401`, whitespace-only password → `400`, `?since=` integer overflow → `400`, and safe server error handling.
-- **Git Cleanup**: Removed nested `client/.git` repository and converted `client/` from an embedded gitlink (`160000`) into normal tracked files.
+  - Per-match FIFO async mutex (`withMatchLock`) so admin manual `POST /api/matches/:id/simulate` queues safely alongside the live auto-simulator instead of returning `409`.
+  - Hardened edge cases: malformed JSON → `400`, non-ObjectId JWT → `401`, whitespace-only password → `400`, `?since=` overflow → `400`.
 
 ### Completed — Day 2 (Realtime Engine, Reconnect Replay & Live Frontend)
 - **Socket.IO Realtime Engine (`/ws`)**:
-  - Attached Socket.IO to the Express HTTP server (`http.createServer(app)`) at path `/ws` with CORS configured from `CLIENT_URL`.
-  - Match-specific rooms (`match:<matchId>`, e.g., `match:demo`) with handshake validation for `matchId`, `since`, and optional `innings` (`1`/`2`).
-  - Integrated with `demoSimulator.js` via `setBallBroadcastHandler` so every ball (automatic or manual admin trigger) is persisted in MongoDB **strictly before** a single non-blocking room broadcast.
-  - Lightweight `ball` payload (`~544B`) with `generatedAt`, `persistedAt`, and `broadcastAt` timestamps, plus non-blocking `ball:ack` latency telemetry (rolling 100-event window).
-  - Performance optimizations: zero DB queries on live broadcast path, `5s` TTL cache + in-flight dedup for `Match.exists`, in-flight dedup for identical replay queries, `perMessageDeflate: false`, and `serveClient: false`.
-  - Added reproducible 50-client load test script (`npm run test:ws`).
+  - Attached to the Express HTTP server (`http.createServer(app)`) at path `/ws` with CORS from `CLIENT_URL`.
+  - Match-specific rooms (`match:<matchId>`, e.g., `match:demo`) with handshake validation (`matchId`, `since`, optional `innings`).
+  - Persists every ball in MongoDB **strictly before** a single non-blocking `io.to(room).emit("ball", payload)` broadcast.
+  - Lightweight `ball` payload (`~544–554B`) with `generatedAt`, `persistedAt`, and `broadcastAt` timestamps, plus non-blocking `ball:ack` latency telemetry.
+  - Optimizations: zero DB queries on live broadcast path, `5s` TTL cache + in-flight dedup for `Match.exists`, replay in-flight dedup, `perMessageDeflate: false`, and `serveClient: false`.
 - **Sequence-Based Reconnect Replay**:
   - Joins the match room before querying MongoDB replay so mid-replay live balls are never lost.
-  - Emits `ball:replay` (`{ matchId, since, innings, balls, count, lastSeq, replayComplete: true }`) followed by `ball:replay:complete` (or `ball:replay:error` on DB failure), sorted `{ innings: 1, seq: 1 }`.
-  - Reusable `createReplayProcessor` state machine ([server/src/realtime/replayBuffer.js](server/src/realtime/replayBuffer.js) & [client/src/services/replayBuffer.ts](client/src/services/replayBuffer.ts)) buffers live `ball` events during replay, merges & deduplicates by `(innings, seq)`, and processes strictly ascending `seq > lastProcessedSeq`.
-  - Added comprehensive replay & cricket validation suite (`npm run test:replay`).
+  - Emits `ball:replay` + explicit `ball:replay:complete` (or `ball:replay:error`), sorted `{ innings: 1, seq: 1 }`.
+  - Reusable `createReplayProcessor` ([server/src/realtime/replayBuffer.js](server/src/realtime/replayBuffer.js) & [client/src/services/replayBuffer.ts](client/src/services/replayBuffer.ts)) buffers live balls during replay, deduplicates by `(innings, seq)`, and processes strictly ascending `seq > lastProcessedSeq`.
 - **Mobile-First Live Match Frontend (`client/`)**:
-  - Installed `socket.io-client` and built typed service layer (`types.ts`, `matchApi.ts`, `replayBuffer.ts`, `matchSocket.ts`) using live backend APIs and Socket.IO `/ws` (zero mock data).
-  - Built responsive components: `ConnectionBadge`, `ScoreboardCard` (teams, runs/wickets, overs, CRR, extras, seq, target/result, recent balls strip), `BallFeed` (clear styling for wickets, sixes, fours, extras, and ordinary balls), and `LiveMatchView` (loading, live, disconnected, reconnecting, empty history, error/retry states, manual Disconnect/Reconnect toggle, and indefinite demo cycle reset handling).
-  - Exposed on both `/` ([client/src/app/page.tsx](client/src/app/page.tsx)) and `/matches/demo` ([client/src/app/matches/demo/page.tsx](client/src/app/matches/demo/page.tsx)).
+  - Typed service layer (`types.ts`, `authApi.ts`, `matchApi.ts`, `replayBuffer.ts`, `matchSocket.ts`) using live backend APIs and Socket.IO `/ws` (zero mock data).
+  - Core components: `ConnectionBadge`, `ScoreboardCard`, `BallFeed`, and `LiveMatchView` exposed on both `/` and `/matches/demo`.
 
-### Remaining / Upcoming
-- Visual browser verification (two-tab UI rendering, Disconnect/Reconnect clicks, `375×812` mobile viewport)
-- Frontend authentication UI (signup/login) and admin simulation control panel
-- Production `next build` with internet access (for `next/font/google`)
-- Optional future scaling: Redis Socket.IO adapter + distributed locking for multi-instance deployment
+### Completed — Day 3 (Predictions, Leaderboard, Fan Chat & Gemini AI)
+- **Over Predictions (Backend + UI)**:
+  - `Prediction` Mongoose model with unique compound index `uniq_user_match_innings_over` on `{ userId: 1, matchId: 1, innings: 1, over: 1 }` (`over` is 0-indexed in backend, displayed 1-indexed in UI).
+  - Buckets: `0-5`, `6-10`, `11+`. Scoring: **exact = 10 pts**, **adjacent = 3 pts**, **non-adjacent = 0 pts**.
+  - Server-side locking derived from persisted `Ball`/`Match` state — locks as soon as any delivery (legal, wide, or no-ball) is recorded in the target over, or for completed overs/previous innings/finished matches (`409`).
+  - Idempotent over scoring (`scoreOverPredictions`) on the 6th legal ball (or innings-ending partial over) using atomic `status: "pending"` conditional updates, plus startup crash recovery (`scorePendingCompletedOvers`).
+  - JWT-protected endpoints: `POST /api/matches/:id/predictions` and `GET /api/matches/:id/predictions/me`.
+  - Frontend: `AuthContext` + `AuthModal` (Sign In / Sign Up), `PredictionPanel` (all 5 states: **Open**, **Submitted**, **Locked**, **Completed**, **Not logged in**), and `MyPredictionsCard` history table with automatic refresh on over completion/transition.
+- **Leaderboard (Backend + UI)**:
+  - Public `GET /api/matches/:id/leaderboard` aggregates strictly `status: "scored"` predictions (pending excluded, 0-point scored users included), exposes `User.name` only (no email/password), and assigns standard competition ranks (`1, 1, 3, 4`) for ties on `totalPoints`.
+  - Responsive `LeaderboardCard` highlights the logged-in user and auto-refreshes when overs complete.
+- **Moderated & Rate-Limited Fan Chat (Backend + Realtime + UI)**:
+  - `Chat` model with match/user indexes.
+  - Rolling sliding-window server-side rate limiter ([server/src/utils/chatRateLimiter.js](server/src/utils/chatRateLimiter.js)): **5 messages per user per rolling 10-second window** (`429` + `Retry-After`).
+  - HTML/control-char sanitization and modular moderation wrapper ([server/src/services/moderationService.js](server/src/services/moderationService.js), extendable via `CHAT_BLOCKED_TERMS`) run **before** saving or broadcasting — blocked messages return `422` and are never persisted or emitted.
+  - Accepted messages are saved and broadcast as `chat:message` to `match:<matchId>`.
+  - Responsive `FanChatCard` deduplicates sender POST + room broadcast by `_id` and displays loading, unauthenticated, disconnected/reconnecting, empty, moderation (`422`), and rate-limit (`429`) states.
+- **Official Gemini SDK Wrapper (`@google/genai`)**:
+  - Installed `@google/genai` (`^3.12.0`) in `server/`.
+  - Reusable wrapper [server/src/services/geminiService.js](server/src/services/geminiService.js) lazily initializes `GoogleGenAI` from `GEMINI_API_KEY` and `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), redacts secrets from errors, and maps missing/invalid keys (`503`), HTTP `429`/quota (`503`), model-not-found (`502`), timeouts (`504`), network errors (`502`), and empty/invalid responses (`502`).
+  - Verified standalone with `npm run test:gemini` before feature integration. All API keys remain strictly backend-only (`server/.env` gitignored; `0` client references).
+- **AI-Generated Live Commentary**:
+  - [server/src/services/aiCommentaryService.js](server/src/services/aiCommentaryService.js) generates short single-line commentary strictly from stored `Ball` facts via `geminiService.generateText` with a grounding validator rejecting hallucinations (e.g., `"six"`/`"four"`/`"wicket"`/`"wide"` when false).
+  - Triggered asynchronously (`setImmediate`, fire-and-forget) **strictly after** MongoDB persistence and live `"ball"` broadcast — AI latency or outages never block the simulator or scoreboard.
+  - Emits separate `ball:commentary` Socket.IO event matching `(innings, seq)` and softly updates `Ball.commentary`.
+  - Preserves pre-transition `battingTeam`/`bowlingTeam` on the 10th wicket.
+- **Ask the Match AI Q&A (`POST /api/matches/:id/ask`)**:
+  - [server/src/services/askMatchService.js](server/src/services/askMatchService.js) validates & sanitizes `question` (`1..300` chars), retrieves authoritative MongoDB match/ball statistics first, and instructs Gemini to answer strictly from supplied facts.
+  - Dynamic team-name resolution from `match.teams.teamA`/`teamB` plus generic references (`the batting team`, `the bowling team`, `batting side`, `bowling side`, `the team`, etc.) — no hardcoded team names.
+  - Parses explicit (`"over N"`, `"Nth over"`) and relative (`"last completed over"`, `"previous over"`, `"last over"`) overs using authoritative `Ball`-derived `legalBalls`, fetches full persisted deliveries for that over (never truncated by `recentDeliveries` limit 6), handles innings transitions (`fromPreviousInnings: true`), and refuses empty matches, unbowled overs, first-over relative queries, unknown teams, and unsupported categories (bowler stats, individual batter scores, venue, weather, toss, umpires, history) **without calling Gemini**.
+  - Responsive `AskMatchCard` with quick-suggestion chips, double-submit guard, and loading/answer/error states.
+
+### Remaining / Day 4 Pre-Deploy Checklist
+- Interactive 3-browser-profile QA (Admin, Fan 1, Fan 2) and `375×812` mobile viewport visual check (automated browser check was blocked by missing Chrome `DevToolsActivePort`).
+- Fix timing flake in [server/src/scripts/testReplay.js](server/src/scripts/testReplay.js) line 291 (`await` `simulateNextDelivery` instead of fixed `400ms` wait).
+- Add per-IP/per-user rate limiting to public `POST /api/matches/:id/ask` before public deployment.
+- Minor UX polish: clear `predictions`/`chatMessages` on logout/user switch, set initial loading flags on login, refetch chat history on socket reconnect, reset `selectedTargetOver` on innings transition, and add per-ball dedup set in `aiCommentaryService.js`.
+- Optional: Admin simulation control panel in `client/` and Redis adapter/rate-limiter for multi-instance scaling.
 
 ---
 
@@ -73,15 +96,24 @@ krikbuzz-live/
 │   │   │   ├── layout.tsx
 │   │   │   └── page.tsx
 │   │   ├── components/
+│   │   │   ├── AskMatchCard.tsx
+│   │   │   ├── AuthContext.tsx
+│   │   │   ├── AuthModal.tsx
 │   │   │   ├── BallFeed.tsx
 │   │   │   ├── ConnectionBadge.tsx
+│   │   │   ├── FanChatCard.tsx
+│   │   │   ├── LeaderboardCard.tsx
 │   │   │   ├── LiveMatchView.tsx
+│   │   │   ├── MyPredictionsCard.tsx
+│   │   │   ├── PredictionPanel.tsx
 │   │   │   └── ScoreboardCard.tsx
 │   │   └── services/
+│   │       ├── authApi.ts
 │   │       ├── matchApi.ts
 │   │       ├── matchSocket.ts
 │   │       ├── replayBuffer.ts
 │   │       └── types.ts
+│   ├── eslint.config.mjs
 │   ├── next.config.ts
 │   ├── package.json
 │   └── tsconfig.json
@@ -90,14 +122,19 @@ krikbuzz-live/
 │   │   ├── config/
 │   │   │   └── db.js
 │   │   ├── controllers/
+│   │   │   ├── askController.js
 │   │   │   ├── authController.js
+│   │   │   ├── chatController.js
 │   │   │   ├── health.controller.js
-│   │   │   └── matchController.js
+│   │   │   ├── matchController.js
+│   │   │   └── predictionController.js
 │   │   ├── middleware/
 │   │   │   └── authMiddleware.js
 │   │   ├── models/
 │   │   │   ├── Ball.js
+│   │   │   ├── Chat.js
 │   │   │   ├── Match.js
+│   │   │   ├── Prediction.js
 │   │   │   └── User.js
 │   │   ├── realtime/
 │   │   │   ├── replayBuffer.js
@@ -109,20 +146,33 @@ krikbuzz-live/
 │   │   ├── scripts/
 │   │   │   ├── loadTestSocket.js
 │   │   │   ├── seedAdmin.js
+│   │   │   ├── testAskMatch.js
+│   │   │   ├── testChat.js
+│   │   │   ├── testCommentary.js
+│   │   │   ├── testGemini.js
+│   │   │   ├── testLeaderboard.js
+│   │   │   ├── testPredictions.js
 │   │   │   └── testReplay.js
 │   │   ├── services/
+│   │   │   ├── aiCommentaryService.js
+│   │   │   ├── askMatchService.js
+│   │   │   ├── chatService.js
+│   │   │   ├── geminiService.js
 │   │   │   ├── matchService.js
+│   │   │   ├── moderationService.js
+│   │   │   ├── predictionService.js
 │   │   │   └── scoreboardService.js
 │   │   ├── simulator/
 │   │   │   ├── ballGenerator.js
 │   │   │   └── demoSimulator.js
 │   │   ├── utils/
+│   │   │   └── chatRateLimiter.js
 │   │   ├── app.js
 │   │   └── server.js
 │   ├── .env                 # gitignored (create locally)
 │   ├── .gitignore
 │   └── package.json
-├── PROJECT_CONTEXT.md       # Detailed architecture & verification log
+├── PROJECT_CONTEXT.md       # Detailed architecture, QA & verification log
 └── README.md
 ```
 
@@ -132,7 +182,7 @@ krikbuzz-live/
 
 ### 1. Configure Environment Variables
 
-Create `server/.env` (never commit this file):
+Create `server/.env` (never commit this file — ignored by `server/.gitignore`):
 
 ```env
 PORT=5000
@@ -146,9 +196,14 @@ JWT_EXPIRES_IN=7d
 ADMIN_NAME=Admin
 ADMIN_EMAIL=admin@example.com
 ADMIN_PASSWORD=your_strong_admin_password
+
+# Google Gemini AI (backend-only — never expose to client/)
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-3.5-flash-lite
+AI_COMMENTARY_TIMEOUT_MS=8000
 ```
 
-*(Optional: `SIMULATOR_INTERVAL_MS` to customize the demo simulator interval, capped at `3000`ms. Frontend defaults to `http://localhost:5000`, override with `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` in `client/.env.local` if needed.)*
+*(Optional env overrides: `SIMULATOR_INTERVAL_MS` capped at `3000`ms, `AI_TIMEOUT_MS`, `AI_ASK_TIMEOUT_MS`, and comma-separated `CHAT_BLOCKED_TERMS`. Frontend defaults to `http://localhost:5000`; override via `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` in `client/.env.local` if needed.)*
 
 ### 2. Run the Backend (`server/`)
 
@@ -160,7 +215,7 @@ npm run dev          # development (nodemon src/server.js)
 # or: npm start      # production (node src/server.js)
 ```
 
-Server runs on `http://localhost:5000` with Socket.IO at path `/ws`. On startup it connects to MongoDB, ensures the `demo` match exists, and starts the live demo simulator.
+Server listens on `http://localhost:5000` with Socket.IO at path `/ws`. On startup it connects to MongoDB, ensures the `demo` match exists, recovers any pending completed over predictions, and starts the live demo simulator.
 
 ### 3. Run the Frontend (`client/`)
 
@@ -185,45 +240,55 @@ Open `http://localhost:3000` or `http://localhost:3000/matches/demo`.
 | `POST` | `/api/auth/login` | Public | Returns `200` `{ token, user: { name, email, role } }` (`400` / `401`) |
 | `GET` | `/api/matches` | Public | Returns `{ matches: [...] }` with scores derived from `Ball` records |
 | `GET` | `/api/matches/:id/balls?since=:seq` | Public | Replays stored balls with `seq > since` ascending (`{ balls: [...] }`; optional `&innings=1\|2`) |
-| `POST` | `/api/matches/:id/simulate` | Bearer JWT + `admin` | Triggers next delivery and returns `201` `{ message, ball, score, match, transitioned }` |
+| `POST` | `/api/matches/:id/simulate` | Bearer JWT + `admin` | Triggers next delivery (`201` `{ message, ball, score, match, transitioned }`) |
+| `POST` | `/api/matches/:id/predictions` | Bearer JWT | Submits over prediction (`bucket`: `0-5`/`6-10`/`11+`, 0-indexed `over`; `201` / `400` / `401` / `404` / `409`) |
+| `GET` | `/api/matches/:id/predictions/me` | Bearer JWT | Returns caller's predictions for the match (`{ matchId, matchTitle, predictions }`) |
+| `GET` | `/api/matches/:id/leaderboard` | Public | Ranked totals from scored predictions (`rank`, `username`, `totalPoints`, `correctPredictions`, `scoredPredictions`) |
+| `GET` | `/api/matches/:id/chat?limit=:n` | Bearer JWT | Chronological chat history (`limit` 1–100, default `50`) |
+| `POST` | `/api/matches/:id/chat` | Bearer JWT | Sanitizes, rate-limits (`429`), moderates (`422`), saves & broadcasts (`201`) |
+| `POST` | `/api/matches/:id/ask` | Public | Grounded Q&A from MongoDB facts + Gemini (`{ question }` → `{ answer }`) |
 
 ### Socket.IO Events (`path: "/ws"`)
 
 - **Connect query params**: `matchId` (required, e.g. `demo`), `since` (optional non-negative integer), `innings` (optional `1`/`2`).
 - **Room**: `match:<matchId>` (e.g., `match:demo`).
 - **Server → Client**:
-  - `ball` — lightweight live delivery + updated scoreboard snapshot + timestamps (`generatedAt`, `persistedAt`, `broadcastAt`).
+  - `ball` — live delivery + updated scoreboard snapshot + timestamps (`generatedAt`, `persistedAt`, `broadcastAt`).
   - `ball:replay` — missed deliveries when `since` is supplied (`{ matchId, since, innings, balls, count, lastSeq, replayComplete: true }`).
   - `ball:replay:complete` — explicit replay-complete signal.
   - `ball:replay:error` — emitted if a replay DB query fails.
+  - `chat:message` — accepted & persisted fan chat message (`{ _id, matchId, userId, username, role, message, createdAt }`).
+  - `ball:commentary` — asynchronous AI commentary (`{ matchId, innings, seq, over, ball, commentary, source: "ai", generatedAt }`).
 - **Client → Server**:
   - `ball:ack` — non-blocking delivery acknowledgement (`{ matchId, innings, seq, receivedAt }`) for server latency telemetry.
 
 ---
 
-## Verification & Load Testing
+## Verification & Test Commands
 
 ```bash
 cd server
-npm run test:replay   # sequence replay, race buffering & cricket scoring validation
-npm run test:ws       # 50 simultaneous Socket.IO clients load & latency test
+npm run test:predictions   # unique index, locking, wides/no-balls, scoring matrix, idempotency
+npm run test:leaderboard   # ranking, tie handling, privacy, pending exclusion
+npm run test:chat          # auth, sanitization, 5/10s rate limit, 422 moderation, room isolation
+npm run test:gemini        # @google/genai config, redaction, error classification, live check
+npm run test:commentary    # grounding validator, non-blocking async AI, outage safety
+npm run test:ask           # validation, refusals, MongoDB facts, live Gemini check
+npm run test:replay        # sequence replay, race buffering & cricket scoring validation
+npm run test:ws            # 50 simultaneous Socket.IO clients load & latency test
 ```
 
 *(Stop any running server on port `5000` before running `npm run test:ws` so two simulators do not write to `demo` simultaneously.)*
 
-### Latest Results (against live MongoDB Atlas)
-- **Authentication & RBAC**: **14/14 passed**
-- **`Match` & `Ball` models, unique index & idempotency**: **11/11 passed**
-- **Demo simulator**: **7/7 passed**
-- **Matches & replay REST APIs**: **15/15 passed**
-- **Full backend audit (post-fixes)**: **12/12 passed**
-- **Auto + manual simulation concurrency**: **4/4 passed**
-- **Sequence-based reconnect replay & cricket validation (`npm run test:replay`)**: **7/7 passed** (`18` deliveries w/ `3` wides & `2` no-balls → `13` legal balls, `33/1` in `2.1` ov, `RR = 15.23`)
-- **50-client Socket.IO load & latency (`npm run test:ws`)**: **8/8 passed**
-  - `50/50` clients connected in `218ms`
-  - `250/250` deliveries received (`0` missing, `0` duplicates, `0` out-of-order, payload `544B`)
-  - `broadcast → client` latency (localhost): `min=2ms`, `avg=5.47ms`, `p95=8ms`, `max=10ms` (**`250/250` within `1000ms`**)
-  - Manual admin `POST /simulate` broadcast reached `50/50` clients (`max=11ms`)
-- **Frontend (`client/`)**: `tsc --noEmit` passed (`0` errors), `eslint` passed (`0` errors/warnings), `/` and `/matches/demo` verified returning HTTP `200` SSR HTML, live CORS + two-client sync + disconnect/reconnect recovery verified (`replayed=[67, 68]`, contiguous `1..68`).
+### Latest Verified Results (against live MongoDB Atlas & Gemini)
+- **Predictions (`npm run test:predictions`)**: **10/10 passed** (unique index `uniq_user_match_innings_over` confirmed in Atlas).
+- **Leaderboard (`npm run test:leaderboard`)**: **5/5 passed** (competition ties `1, 1, 3, 4`, pending excluded, 0-point scored user included, no email/password leaked).
+- **Fan Chat (`npm run test:chat`)**: **7/7 passed** (5/10s rolling limit, `422` moderation not saved/broadcast, room isolation).
+- **Gemini SDK (`npm run test:gemini`)**: **4/4 passed** (live `gemini-3.5-flash-lite` HTTP `200`, invalid key `503` redacted, missing key `503`).
+- **AI Commentary (`npm run test:commentary`)**: **6/6 passed** (non-blocking simulator returned in `629ms` while slow AI took `700ms`); live `generateCommentaryForBall` with `AI_COMMENTARY_TIMEOUT_MS=8000` returned `status: "ok"` in `1131ms`.
+- **Ask the Match (`npm run test:ask` + targeted bugfix suite)**: **5/5 passed** + **8/8 bugfix checks passed** + live Gemini HTTP `200` on generic batting team (`22` runs), last completed over (`12` runs w/ wide+no-ball after >6 recent deliveries), non-IND/AUS team (`Alpha`, `6` runs), and innings transition fallback.
+- **50-Client Socket.IO Load & Latency (`npm run test:ws`)**: **8/8 passed** — `50/50` clients connected in `199ms`, `250/250` deliveries received (`0` missing/duplicates/out-of-order), `broadcast → client` localhost latency `min=2ms`, `avg=7.84ms`, `p95=14ms`, `max=17ms` (`250/250` within `1000ms`), manual simulate `50/50` (`max=12ms`).
+- **Replay (`npm run test:replay`)**: **4 passed / 1 failed** (line 292 hardcoded `400ms` wait vs `507ms` Atlas write; ball arrived `8ms` late with zero drops — see Day 4 checklist).
+- **Frontend (`client/`)**: `npx tsc --noEmit` **passed** (`0` errors), `npm run lint` **passed** (`0` errors/warnings), `npm run build` (Next.js `16.5.3` Turbopack) **passed** (`/`, `/_not-found`, `/matches/demo` prerendered).
 
-See [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for detailed architecture notes, payload schemas, known limitations, and full verification logs.
+See [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for detailed architecture notes, payload contracts, Day 3 QA report, known limitations, and full verification logs.
