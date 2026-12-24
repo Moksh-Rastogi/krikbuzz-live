@@ -39,6 +39,12 @@ const postChat = async (req, res, next) => {
         reason: error.reason || error.message,
       });
     }
+    if (error.statusCode === 503) {
+      return res.status(503).json({
+        message: error.message,
+        category: error.category || "moderation_unavailable",
+      });
+    }
     if (error.statusCode) {
       return res.status(error.statusCode).json({ message: error.message });
     }

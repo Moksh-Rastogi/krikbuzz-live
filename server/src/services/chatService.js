@@ -1,7 +1,7 @@
 const Match = require("../models/Match");
 const Chat = require("../models/Chat");
 const { MAX_CHAT_LENGTH } = Chat;
-const { moderateMessage } = require("./moderationService");
+const { moderateMessageWithAI } = require("./moderationService");
 const { chatRateLimiter } = require("../utils/chatRateLimiter");
 
 const CONTROL_CHARS_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200D\uFEFF]/g;
@@ -73,11 +73,24 @@ const sendChatMessage = async ({ user, matchId, rawMessage }) => {
   }
 
   // Moderate strictly BEFORE saving to MongoDB or broadcasting to Socket.IO.
-  const modResult = moderateMessage(message);
+  // Layer 1 (local filter) + Layer 2 (Gemini semantic AI moderation).
+  const modResult = await moderateMessageWithAI(message);
+  if (modResult.unavailable) {
+    throw createHttpError(
+      modResult.statusCode || 503,
+      modResult.reason || "Content moderation is temporarily unavailable. Please try again shortly.",
+      {
+        category: modResult.category,
+        unavailable: true,
+      }
+    );
+  }
   if (!modResult.allowed) {
     throw createHttpError(422, modResult.reason || "Message blocked by moderation", {
       category: modResult.category,
       reason: modResult.reason,
+      confidence: modResult.confidence,
+      source: modResult.source,
     });
   }
 

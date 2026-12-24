@@ -165,6 +165,8 @@ const generateText = async ({
   maxOutputTokens,
   timeoutMs,
   model,
+  responseMimeType,
+  responseSchema,
 } = {}) => {
   const startedAt = Date.now();
   const targetModel = getConfiguredModel(model);
@@ -211,6 +213,12 @@ const generateText = async ({
   }
   if (Number.isInteger(maxOutputTokens) && maxOutputTokens > 0) {
     config.maxOutputTokens = maxOutputTokens;
+  }
+  if (typeof responseMimeType === "string" && responseMimeType.trim()) {
+    config.responseMimeType = responseMimeType.trim();
+  }
+  if (responseSchema && typeof responseSchema === "object") {
+    config.responseSchema = responseSchema;
   }
 
   try {

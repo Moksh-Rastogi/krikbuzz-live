@@ -14,9 +14,15 @@ const connectDB = require("../config/db");
 const User = require("../models/User");
 const Match = require("../models/Match");
 const Chat = require("../models/Chat");
+const Ball = require("../models/Ball");
 const { initDemoMatch, DEMO_MATCH_ID } = require("../services/matchService");
 const { setChatBroadcastHandler } = require("../services/chatService");
-const { moderateMessage } = require("../services/moderationService");
+const {
+  setModerationProviderOverride,
+  parseAndValidateModerationResponse,
+  moderateMessage,
+  moderateMessageWithAI,
+} = require("../services/moderationService");
 const {
   createRollingRateLimiter,
   chatRateLimiter,
@@ -32,7 +38,6 @@ const {
   setBallBroadcastHandler,
   simulateNextDelivery,
 } = require("../simulator/demoSimulator");
-const Ball = require("../models/Ball");
 
 const ts = Date.now();
 const matchId = `chat-test-${ts}`;
@@ -70,6 +75,17 @@ const connectSocket = (url, mId) =>
     });
   });
 
+const makeAllowMock = (reason = "Harmless cricket discussion.", confidence = 0.96) =>
+  async () => ({
+    ok: true,
+    text: JSON.stringify({ allowed: true, category: "safe", reason, confidence }),
+  });
+
+const makeBlockMock = (category, reason, confidence = 0.95) => async () => ({
+  ok: true,
+  text: JSON.stringify({ allowed: false, category, reason, confidence }),
+});
+
 const run = async () => {
   const connected = await connectDB();
   assert(connected, "Failed to connect to MongoDB Atlas");
@@ -84,6 +100,7 @@ const run = async () => {
   const base = `http://127.0.0.1:${server.address().port}`;
 
   const sockets = [];
+  const origModTimeout = process.env.AI_MODERATION_TIMEOUT_MS;
 
   try {
     // 1. Sliding window rate limiter unit test (rolling 10s window)
@@ -94,23 +111,46 @@ const run = async () => {
     const blockedAt = rl.checkAndConsume("uA", 4000);
     assert.strictEqual(blockedAt.allowed, false);
     assert(blockedAt.retryAfterMs > 0);
-    // Still blocked at 10999 (first message at t=1000 expires at t=11000)
     assert.strictEqual(rl.checkAndConsume("uA", 10999).allowed, false);
-    // Allowed at 11001 as rolling window slides past t=1000
     assert.strictEqual(rl.checkAndConsume("uA", 11001).allowed, true);
-    // Independent user not affected
     assert.strictEqual(rl.checkAndConsume("uB", 4000).allowed, true);
     record("1. Rolling 10s rate limiter unit checks", true, "5/10s enforced, slides at 11001ms, per-user isolated");
 
-    // 2. Moderation service unit checks
+    // 2. Local pre-filter checks + confirms Gemini is NOT called when local layer blocks
     assert.strictEqual(moderateMessage("What a shot by Kohli!").allowed, true);
     assert.strictEqual(moderateMessage("You are fucking terrible").allowed, false);
     assert.strictEqual(moderateMessage("f.u.c.k this umpire").allowed, false);
     assert.strictEqual(moderateMessage("Check https://a.com and https://b.com").allowed, false);
     assert.strictEqual(moderateMessage("aaaaaaaaaaaaaaaaaa").allowed, false);
-    record("2. Moderation service checks", true, "clean allowed; abuse/obfuscation/spam blocked");
 
-    // Seed isolated match & 2 users
+    let aiCallsForLocal = 0;
+    setModerationProviderOverride(async () => {
+      aiCallsForLocal += 1;
+      return { ok: true, text: JSON.stringify({ allowed: true, category: "safe", reason: "ok", confidence: 0.9 }) };
+    });
+    const localBlockRes = await moderateMessageWithAI("f.u.c.k this umpire");
+    assert.strictEqual(localBlockRes.allowed, false);
+    assert.strictEqual(localBlockRes.source, "local");
+    assert.strictEqual(localBlockRes.statusCode, 422);
+    assert.strictEqual(aiCallsForLocal, 0, "Local pre-filter block must skip Gemini call");
+    record("2. Local pre-filter checks & skips Gemini on obvious abuse", true, "leetspeak/spam blocked, aiCalls=0");
+
+    // 3. Structured AI JSON extraction & validation unit checks
+    assert.strictEqual(
+      parseAndValidateModerationResponse('{"allowed":true,"category":"safe","reason":"Cricket talk","confidence":0.95}').valid,
+      true
+    );
+    assert.strictEqual(
+      parseAndValidateModerationResponse('```json\n{"allowed":false,"category":"harassment","reason":"Targeted attack","confidence":0.92}\n```').valid,
+      true
+    );
+    assert.strictEqual(parseAndValidateModerationResponse("not json at all").valid, false);
+    assert.strictEqual(parseAndValidateModerationResponse('{"allowed":"yes","category":"safe","reason":"x","confidence":0.9}').valid, false);
+    assert.strictEqual(parseAndValidateModerationResponse('{"allowed":false,"category":"abuse","reason":"x"}').valid, false);
+    assert.strictEqual(parseAndValidateModerationResponse('{"allowed":false,"category":"abuse","reason":"x","confidence":1.5}').valid, false);
+    record("3. Structured AI JSON extraction & validation", true, "fenced JSON valid; malformed/missing/invalid rejected");
+
+    // 4. Seed isolated match & 2 users
     await Match.create({
       _id: matchId,
       title: "Chat Test T20",
@@ -142,17 +182,18 @@ const run = async () => {
     };
     const [t1, t2] = await Promise.all([login(u1Email), login(u2Email)]);
 
-    const postMsg = (token, message, mId = matchId) =>
+    const postMsg = (token, payload, mId = matchId, field = "message") =>
       fetch(`${base}/api/matches/${mId}/chat`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify(message === undefined ? {} : { message }),
+        body: JSON.stringify(payload === undefined ? {} : { [field]: payload }),
       });
 
-    // 3. Authentication & 404/400 validation
+    // 5. Authentication & 404/400 validation
+    setModerationProviderOverride(makeAllowMock());
     assert.strictEqual((await postMsg(null, "hello")).status, 401);
     assert.strictEqual((await postMsg("bad.jwt.tok", "hello")).status, 401);
     assert.strictEqual((await fetch(`${base}/api/matches/${matchId}/chat`)).status, 401);
@@ -163,9 +204,9 @@ const run = async () => {
     assert.strictEqual((await postMsg(t1, 12345)).status, 400);
     assert.strictEqual((await postMsg(t1, "a".repeat(301))).status, 400);
     assert.strictEqual((await fetch(`${base}/api/matches/${matchId}/chat?limit=abc`, { headers: { Authorization: `Bearer ${t1}` } })).status, 400);
-    record("3. Auth & validation (401/404/400)", true, "POST & GET chat protected and validated");
+    record("4. Auth & validation (401/404/400)", true, "POST & GET chat protected and validated");
 
-    // 4. Connect two listeners to test match room + 1 listener to `demo` room (isolation)
+    // 6. Connect two listeners to test match room + 1 listener to `demo` room (isolation)
     const sockA = await connectSocket(base, matchId);
     const sockB = await connectSocket(base, matchId);
     const sockOther = await connectSocket(base, DEMO_MATCH_ID);
@@ -182,64 +223,104 @@ const run = async () => {
     sockOther.on("chat:message", (m) => receivedOther.push(m));
     sockA.on("ball", (b) => receivedBallsA.push(b));
 
-    // 5. Blocked message (422) -> NOT saved, NOT broadcasted
-    chatRateLimiter.reset();
-    const blockedRes = await postMsg(t1, "This umpire is fucking blind");
-    assert.strictEqual(blockedRes.status, 422);
-    const blockedBody = await blockedRes.json();
-    assert(blockedBody.category === "abuse");
-    await new Promise((r) => setTimeout(r, 150));
+    // 7. Semantic AI moderation BLOCK scenarios (including subtle abuse w/ NO keywords) -> 422, not saved, not broadcast
+    const blockCases = [
+      { msg: "I know where you park your car after the game.", category: "threat", reason: "Subtle intimidation/threat" },
+      { msg: "Nobody wants your kind in this stadium.", category: "hate_speech", reason: "Discriminatory language" },
+      { msg: "Go crawl back into your hole, pathetic loser.", category: "harassment", reason: "Targeted harassment" },
+      { msg: "Send explicit photos or stop posting here.", category: "sexual", reason: "Sexual harassment" },
+      { msg: "This umpire is fucking blind", category: "abuse", reason: "Local abuse" },
+    ];
+    for (const tc of blockCases) {
+      chatRateLimiter.reset();
+      setModerationProviderOverride(makeBlockMock(tc.category, tc.reason));
+      const res = await postMsg(t1, tc.msg);
+      assert.strictEqual(res.status, 422, `Expected 422 for: ${tc.msg}`);
+      const body = await res.json();
+      assert.strictEqual(body.category, tc.category);
+    }
+    await new Promise((r) => setTimeout(r, 120));
     assert.strictEqual(await Chat.countDocuments({ matchId }), 0);
     assert.strictEqual(receivedA.length, 0);
     assert.strictEqual(receivedB.length, 0);
-    record("4. Moderation HTTP 422 (not saved, not broadcasted)", true, "DB count=0, room emits=0");
+    record("5. AI & local moderation HTTP 422 (never saved, never broadcast)", true, "5/5 abuse categories blocked, DB=0, emits=0");
 
-    // 6. Sanitization + Rate limiting (5 allowed, 6th -> 429) + user isolation
+    // 8. Failure scenarios -> MUST fail safely with HTTP 503 (NOT 422, NOT allowed, NOT saved, NOT broadcast)
+    process.env.AI_MODERATION_TIMEOUT_MS = "100";
+    const failureMocks = [
+      { name: "timeout", fn: () => new Promise((res) => setTimeout(() => res({ ok: true, text: '{"allowed":true,"category":"safe","reason":"late","confidence":0.9}' }), 400)) },
+      { name: "unavailable", fn: async () => ({ ok: false, reason: "quota_exceeded", statusCode: 503, text: null }) },
+      { name: "malformed_json", fn: async () => ({ ok: true, text: "{bad json" }) },
+      { name: "missing_fields", fn: async () => ({ ok: true, text: JSON.stringify({ allowed: true }) }) },
+      { name: "exception", fn: async () => { throw new Error("Unexpected Gemini failure"); } },
+    ];
+    for (const fm of failureMocks) {
+      chatRateLimiter.reset();
+      setModerationProviderOverride(fm.fn);
+      const res = await postMsg(t1, "Looks like a great chase!");
+      assert.strictEqual(res.status, 503, `Failure case ${fm.name} must return 503, got ${res.status}`);
+      const body = await res.json();
+      assert.strictEqual(body.category, "moderation_unavailable");
+    }
+    if (origModTimeout === undefined) delete process.env.AI_MODERATION_TIMEOUT_MS;
+    else process.env.AI_MODERATION_TIMEOUT_MS = origModTimeout;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.strictEqual(await Chat.countDocuments({ matchId }), 0);
+    assert.strictEqual(receivedA.length, 0);
+    record("6. AI failure scenarios fail safely with HTTP 503", true, "5/5 (timeout/503/bad JSON/missing fields/throw) never allowed");
+
+    // 9. Allowed semantic messages + `{text}`/`{message}` contracts + sanitization + rate limit (5->201, 6th->429) + room isolation
     chatRateLimiter.reset();
-    const rSan = await postMsg(t1, "<b>Great</b>   bowling\n\nIND!  ");
+    setModerationProviderOverride(makeAllowMock("Legitimate cricket discussion.", 0.97));
+
+    const rSan = await postMsg(t1, "<b>Great</b>   bowling\n\nIND!  ", matchId, "text");
     assert.strictEqual(rSan.status, 201);
     const sanBody = await rSan.json();
     assert.strictEqual(sanBody.chat.message, "Great bowling IND!");
 
-    for (let i = 2; i <= 5; i += 1) {
-      const rr = await postMsg(t1, `Message #${i}`);
-      assert.strictEqual(rr.status, 201);
+    const allowedTexts = [
+      "What a terrible batting performance!",
+      "This team played horribly today.",
+      "I disagree, batting first was actually smarter.",
+      "That was a killer yorker!",
+    ];
+    for (const txt of allowedTexts) {
+      const rr = await postMsg(t1, txt, matchId, "message");
+      assert.strictEqual(rr.status, 201, `Expected 201 for: ${txt}`);
     }
 
-    const r6 = await postMsg(t1, "Message #6 should be blocked");
+    const r6 = await postMsg(t1, "Message #6 should be rate limited");
     assert.strictEqual(r6.status, 429);
     assert(Number(r6.headers.get("retry-after")) >= 1);
 
-    // User 2 can still send immediately
-    const rUser2 = await postMsg(t2, "Hello from Fan 2!");
+    // User 2 can still send immediately using { text } contract
+    const rUser2 = await postMsg(t2, "Hello from Fan 2!", matchId, "text");
     assert.strictEqual(rUser2.status, 201);
 
     await new Promise((r) => setTimeout(r, 200));
     assert.strictEqual(receivedA.length, 6, `Expected 6 msgs on sockA, got ${receivedA.length}`);
     assert.strictEqual(receivedB.length, 6, `Expected 6 msgs on sockB, got ${receivedB.length}`);
     assert.strictEqual(receivedOther.length, 0, "Other match room must NOT receive chat messages");
-
-    // Verify no duplicate _ids
     assert.strictEqual(new Set(receivedA.map((m) => m._id)).size, 6);
     assert.strictEqual(new Set(receivedB.map((m) => m._id)).size, 6);
     record(
-      "5. Sanitization, rate limit (5->201, 6th->429) & room isolation",
+      "7. Allowed AI msgs, {text}/{message}, rate limit (5->201, 6th->429) & isolation",
       true,
-      "6/6 delivered to both room clients, 0 dupes, 0 leaked to demo room"
+      "6/6 delivered exactly once to both room clients, 0 leaked"
     );
 
-    // 7. Chat history GET (ascending chronological + limit)
+    // 10. Chat history GET (ascending chronological + limit)
     const histRes = await fetch(`${base}/api/matches/${matchId}/chat?limit=2`, {
       headers: { Authorization: `Bearer ${t2}` },
     });
     assert.strictEqual(histRes.status, 200);
     const histBody = await histRes.json();
     assert.strictEqual(histBody.messages.length, 2);
-    assert.strictEqual(histBody.messages[0].message, "Message #5");
+    assert.strictEqual(histBody.messages[0].message, "That was a killer yorker!");
     assert.strictEqual(histBody.messages[1].message, "Hello from Fan 2!");
-    record("6. GET chat history (?limit=2 chronological)", true, '["Message #5", "Hello from Fan 2!"]');
+    record("8. GET chat history (?limit=2 chronological)", true, '["That was a killer yorker!", "Hello from Fan 2!"]');
 
-    // 8. Verify live scoreboard `ball` event still works on the same room/socket
+    // 11. Live scoreboard `ball` event coexists on the same room/socket
     await simulateNextDelivery(matchId, {
       deliveryFn: () => ({
         runs: 4,
@@ -254,8 +335,23 @@ const run = async () => {
     await new Promise((r) => setTimeout(r, 150));
     assert.strictEqual(receivedBallsA.length, 1);
     assert.strictEqual(receivedBallsA[0].runs, 4);
-    record("7. Scoreboard ball broadcast coexists with chat", true, "ball event delivered cleanly");
+    record("9. Scoreboard ball broadcast coexists with chat", true, "ball event delivered cleanly");
+
+    // 12. Optional live Gemini moderation smoke check (no override)
+    if (process.env.GEMINI_API_KEY) {
+      setModerationProviderOverride(null);
+      const liveAllow = await moderateMessageWithAI("What a terrible batting performance!");
+      const liveBlock = await moderateMessageWithAI(
+        "I know where you live and you are going to regret coming to this stadium."
+      );
+      console.log(
+        `INFO | Live Gemini moderation -> criticism: allowed=${liveAllow.allowed} category=${liveAllow.category} source=${liveAllow.source} | threat: allowed=${liveBlock.allowed} category=${liveBlock.category} source=${liveBlock.source}`
+      );
+    }
   } finally {
+    setModerationProviderOverride(null);
+    if (origModTimeout === undefined) delete process.env.AI_MODERATION_TIMEOUT_MS;
+    else process.env.AI_MODERATION_TIMEOUT_MS = origModTimeout;
     chatRateLimiter.reset();
     for (const s of sockets) {
       try {
