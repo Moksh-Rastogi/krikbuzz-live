@@ -7,6 +7,7 @@ dotenv.config({ path: path.resolve(__dirname, "../.env") });
 const app = require("./app");
 const connectDB = require("./config/db");
 const { initDemoMatch } = require("./services/matchService");
+const { scorePendingCompletedOvers } = require("./services/predictionService");
 const {
   startDemoSimulator,
   stopDemoSimulator,
@@ -31,6 +32,16 @@ const startServer = async () => {
     try {
       const demoMatch = await initDemoMatch();
       console.log(`Demo match ready: ${demoMatch._id} (${demoMatch.title})`);
+      try {
+        const recovery = await scorePendingCompletedOvers(demoMatch._id);
+        if (recovery.totalScored > 0) {
+          console.log(
+            `Recovered ${recovery.totalScored} pending prediction(s) across ${recovery.checkedOvers} over(s)`
+          );
+        }
+      } catch (recoveryError) {
+        console.error(`Prediction recovery error: ${recoveryError.message}`);
+      }
       const simResult = startDemoSimulator();
       if (simResult.started) {
         console.log(`Demo simulator started (interval: ${simResult.status.intervalMs}ms)`);

@@ -2,6 +2,7 @@ const Match = require("../models/Match");
 const Ball = require("../models/Ball");
 const { DEMO_MATCH_ID, initDemoMatch } = require("../services/matchService");
 const { calculateInningsScore, formatOvers } = require("../services/scoreboardService");
+const { scoreOverPredictions } = require("../services/predictionService");
 const { generateDelivery } = require("./ballGenerator");
 
 const DEFAULT_INTERVAL_MS = 2500;
@@ -311,6 +312,22 @@ const simulateNextDelivery = async (
           ? "NEW_INNINGS"
           : "MATCH_COMPLETED"
         : null;
+
+      // Score pending predictions idempotently once an over completes (6 legal balls)
+      // or the innings ends mid-over. Non-fatal so scoring errors never block live play.
+      const overCompleted =
+        isLegal && updatedScore.legalBalls > 0 && updatedScore.legalBalls % 6 === 0;
+      if (overCompleted || inningsNowOver) {
+        try {
+          await scoreOverPredictions(matchId, currentInnings, savedBall.over, {
+            forcePartial: inningsNowOver,
+          });
+        } catch (scoringError) {
+          console.error(
+            `Prediction scoring error (${matchId} inn ${currentInnings} ov ${savedBall.over}): ${scoringError.message}`
+          );
+        }
+      }
 
       // Broadcast strictly AFTER both Ball and Match updates are persisted in MongoDB.
       if (ballBroadcastHandler) {

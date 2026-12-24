@@ -39,12 +39,14 @@ krikbuzz-live/
 │   │   ├── controllers/
 │   │   │   ├── authController.js
 │   │   │   ├── health.controller.js
-│   │   │   └── matchController.js
+│   │   │   ├── matchController.js
+│   │   │   └── predictionController.js
 │   │   ├── middleware/
 │   │   │   └── authMiddleware.js
 │   │   ├── models/
 │   │   │   ├── Ball.js
 │   │   │   ├── Match.js
+│   │   │   ├── Prediction.js
 │   │   │   └── User.js
 │   │   ├── realtime/
 │   │   │   ├── replayBuffer.js
@@ -56,9 +58,11 @@ krikbuzz-live/
 │   │   ├── scripts/
 │   │   │   ├── loadTestSocket.js
 │   │   │   ├── seedAdmin.js
+│   │   │   ├── testPredictions.js
 │   │   │   └── testReplay.js
 │   │   ├── services/
 │   │   │   ├── matchService.js
+│   │   │   ├── predictionService.js
 │   │   │   └── scoreboardService.js
 │   │   ├── simulator/
 │   │   │   ├── ballGenerator.js
@@ -156,6 +160,17 @@ krikbuzz-live/
       - Preserves all existing REST and Socket.IO contracts; replay never generates new balls.
     - Created `server/src/realtime/replayBuffer.js` exporting `createReplayProcessor({ initialLastSeq, innings, onBall })`: buffers incoming live `ball` events during replay, merges historical + buffered events, deduplicates by `(innings, seq)` (preferring live payloads), filters strictly to `seq > lastProcessedSeq`, emits in strict ascending order, and resumes normal live processing afterward (safe across repeated reconnects).
     - Created `server/src/scripts/testReplay.js` (`npm run test:replay`) testing all 7 replay cases, validation/empty history, live race conditions, and cricket scoring math (wides, no-balls, legal balls, overs, run rate).
+  - **Predictions Backend**:
+    - Created `server/src/models/Prediction.js` (`userId`, `matchId`, `innings` `1`/`2`, `over` 0-indexed integer, `bucket` enum `0-5`/`6-10`/`11+`, `points` default `0`, `status` enum `pending`/`scored` default `pending`, `actualRuns`, `actualBucket`, `scoredAt`, `timestamps: true`), with unique compound index `uniq_user_match_innings_over` on `{ userId: 1, matchId: 1, innings: 1, over: 1 }` and query index `idx_match_innings_over_status` on `{ matchId: 1, innings: 1, over: 1, status: 1 }`.
+    - Created `server/src/services/predictionService.js`:
+      - Bucket mapping: `0–5` → `"0-5"`, `6–10` → `"6-10"`, `11+` → `"11+"` (total runs = `sum(runs + extras)` across all `Ball` documents in `{ matchId, innings, over }`, including wides/no-balls/byes/leg-byes).
+      - Scoring rules: exact bucket = `10` points, adjacent bucket = `3` points, otherwise = `0` points.
+      - Server-side locking: rejects predictions (`409`) if the match is completed, `innings < currentInnings`, innings ended, `over < completedOvers`, or **any** delivery (legal, wide, or no-ball) already exists in `{ matchId, innings, over }`.
+      - Idempotent scoring (`scoreOverPredictions`): waits for `6` legal balls (unless `forcePartial: true` on an innings-ending partial over), then performs atomic conditional `updateMany` with `status: "pending"` guard so restarts, retries, or concurrent calls cannot award points twice.
+      - Startup crash recovery (`scorePendingCompletedOvers`): scans any still-pending overs for `demo` on server boot and scores completed ones idempotently.
+    - Created `server/src/controllers/predictionController.js` (`submitPrediction`) and mounted `POST /api/matches/:id/predictions` behind `protect` (JWT required) in `server/src/routes/matchRoutes.js`.
+    - Hooked `scoreOverPredictions` cleanly into `server/src/simulator/demoSimulator.js` after `Ball` + `Match` persistence (non-fatal `try/catch`) whenever `isLegal && legalBalls % 6 === 0` or `inningsNowOver`, and wired `scorePendingCompletedOvers(demoMatch._id)` on startup in `server/src/server.js`.
+    - Added `server/src/scripts/testPredictions.js` (`npm run test:predictions`) covering index, scoring matrix, auth/validation, duplicate `409` + `E11000`, wide locking, 8-delivery incomplete over vs 9th-delivery completion, concurrent/sequential idempotency, innings transition partial-over scoring, and startup recovery.
 - **Dependencies**: Installed `socket.io` and dev dependency `socket.io-client` in `server/`. All other dependencies were already installed.
 
 ### Socket.IO Realtime Specification
@@ -203,6 +218,24 @@ krikbuzz-live/
   - Non-blocking `ball:ack` listener + bounded 100-event metrics map so slow/disconnected clients never block the simulator or healthy clients.
   - Single-server MVP (no Redis or multi-instance adapter).
 
+### Predictions API & Test Commands
+
+- **Endpoint**: `POST /api/matches/:id/predictions` (Auth: `Authorization: Bearer <token>`, any authenticated user)
+- **Request Body**: `{ "innings": 1, "over": 2, "bucket": "6-10" }` (`over` is **0-indexed**, matching `Ball.over`: over `0` = balls `0.1–0.6`, over `1` = balls `1.1–1.6`; `bucket` must be `"0-5"`, `"6-10"`, or `"11+"`)
+- **Responses**:
+  - `201` `{ message: "Prediction submitted successfully", prediction: { _id, userId, matchId, innings, over, bucket, points: 0, status: "pending", actualRuns: null, actualBucket: null, scoredAt: null, createdAt, updatedAt } }`
+  - `400` missing/invalid fields, invalid bucket, non-integer/negative/out-of-range `over`, or invalid `innings`
+  - `401` missing/invalid/expired JWT
+  - `404` match not found
+  - `409` duplicate prediction (`userId + matchId + innings + over`) or locked target over/innings/completed match
+- **Test Commands**:
+  ```bash
+  cd server
+  npm run test:predictions   # unique index, locking, wides/no-balls, scoring matrix, idempotency
+  npm run test:replay        # sequence replay, race buffering & cricket validation
+  npm run test:ws            # 50-client Socket.IO load & latency test
+  ```
+
 ### Load Testing Commands
 
 ```bash
@@ -245,6 +278,8 @@ Optional overrides: `LOAD_TEST_CLIENTS=50 LOAD_TEST_BALLS=5 LOAD_TEST_INTERVAL_M
     - Multiple consecutive reconnects: `r1=[11..16]`, `r2=[17, 18]`, `r3=[]`, final strictly ordered `[1..18]`.
     - Cricket validation from persisted `Ball` docs: `18` total deliveries (`3` wides, `2` no-balls, `5` extras) → `13` legal balls, `33/1` in `2.1` ov, `runRate = 15.23`.
   - Post-Phase-2 50-client regression (`npm run test:ws`, **8/8 passed**): `50/50` connected in `218ms`, `250/250` delivered (`0` missing/dup/out-of-order), `broadcast -> client` `min=2ms`, `avg=5.47ms`, `p95=8ms`, `max=10ms` (`250/250` within `1000ms`), manual simulate broadcast reached `50/50` (`max=11ms`).
+  - Predictions backend suite (`npm run test:predictions`, **10/10 passed** against live MongoDB Atlas, all temp data cleaned up): verified unique compound index `uniq_user_match_innings_over`, full scoring matrix (`0-5`/`6-10`/`11+`, exact=`10`, adjacent=`3`, other=`0`), auth/validation (`401`/`400`/`404`), valid submissions (`201 pending`), duplicate rejection (API `409` + DB `E11000`), wide locks target over immediately while next over stays open (`409` vs `201`), 8-delivery over with 2 wides + 1 no-ball (5 legal) stayed pending and scored `0/3/10` on the 9th delivery (6th legal, 12 total runs → `11+`), concurrent + sequential idempotency (`scoredCount=0`, `scoredAt` & `points` unchanged), over 1 (`6-10` → `3/10/3`) & innings transition partial-over scoring (`over 3`, `0` runs → `10` pts, inn1 locked `409`), and startup recovery (`rec1=1`, `rec2=0`).
+  - Post-Predictions regressions against live MongoDB Atlas: `npm run test:replay` **7/7 passed**, `npm run test:ws` **8/8 passed** (`50/50` clients connected in `84ms`, `250/250` delivered, `broadcast -> client` `min=2ms`, `avg=6.82ms`, `p95=12ms`, `max=13ms`, `persist -> client` `max=254ms`, manual simulate `50/50` `max=10ms`).
 - `client`:
   - `npx tsc --noEmit` → passed (0 errors).
   - `npm run lint` → passed (0 errors, 0 warnings).
@@ -279,6 +314,10 @@ npm run dev
   - Client-reported `receivedAt` one-way latency assumes synchronized clocks across client and server; use server `ball:ack` RTT for remote clients.
   - Single-server in-memory Socket.IO adapter (no Redis); horizontal multi-instance scaling would require `@socket.io/redis-adapter` and distributed locking.
   - When replaying via `since` across an innings transition (`seq` resets per innings), clients should include `innings=1|2` to avoid mixing innings 1 and innings 2 deliveries.
+- **Known Issues / Limitations (Predictions)**:
+  - `demo` cycles infinitely after completion by deleting `Ball` records and restarting innings 1; existing `Prediction` documents are intentionally retained for audit/idempotency, so a user who already predicted `demo` innings `1` over `0` in an earlier cycle will hit `409` on the same `(userId, "demo", 1, 0)` tuple in a later cycle (a cycle/round ID would be needed if cross-cycle re-predictions are desired later).
+  - Read endpoints for listing a user's predictions or a leaderboard (`GET /api/predictions/me`, `GET /api/leaderboard`) and frontend prediction UI have not been requested/implemented yet.
+  - `over` is **0-indexed** to match `Ball.over` (`0` = 1st over, balls `0.1–0.6`).
 - **Remaining Work**:
   - Enable Chrome remote debugging (or inspect manually at `http://localhost:3000` and `http://localhost:3000/matches/demo`) to complete visual two-tab UI and `375×812` mobile responsive verification.
   - Auth UI (signup/login) and admin simulation control panel in `client/` (using existing `/api/auth/*` and `POST /api/matches/:id/simulate`).
