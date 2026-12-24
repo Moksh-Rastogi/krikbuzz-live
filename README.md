@@ -57,9 +57,13 @@ Full-stack live cricket scoring, ball-by-ball replay, fan predictions, leaderboa
 - **Moderated & Rate-Limited Fan Chat (Backend + Realtime + UI)**:
   - `Chat` model with match/user indexes.
   - Rolling sliding-window server-side rate limiter ([server/src/utils/chatRateLimiter.js](server/src/utils/chatRateLimiter.js)): **5 messages per user per rolling 10-second window** (`429` + `Retry-After`).
-  - HTML/control-char sanitization and modular moderation wrapper ([server/src/services/moderationService.js](server/src/services/moderationService.js), extendable via `CHAT_BLOCKED_TERMS`) run **before** saving or broadcasting — blocked messages return `422` and are never persisted or emitted.
+  - HTML/control-char sanitization and two-layer moderation ([server/src/services/moderationService.js](server/src/services/moderationService.js)) run **strictly before** saving or broadcasting:
+    - **Layer 1 (local pre-filter)**: catches spam, known blocked terms (`DEFAULT_BLOCKED_TERMS` + `CHAT_BLOCKED_TERMS`), and leetspeak/obfuscation immediately (`422`) without calling Gemini.
+    - **Layer 2 (Gemini AI semantic moderation)**: uses structured JSON output (`{ allowed, category, reason, confidence }`) via `geminiService.generateText` and `AI_MODERATION_TIMEOUT_MS` (`6000ms` default) to block subtle harassment, threats, hate speech, sexual content, and abuse while allowing legitimate cricket criticism.
+    - **Fail-safe**: timeouts, quota errors, or malformed AI responses return **`503`** — unchecked messages are never saved or broadcast.
   - Accepted messages are saved and broadcast as `chat:message` to `match:<matchId>`.
-  - Responsive `FanChatCard` deduplicates sender POST + room broadcast by `_id` and displays loading, unauthenticated, disconnected/reconnecting, empty, moderation (`422`), and rate-limit (`429`) states.
+  - `POST /api/matches/:id/chat` accepts `{ text }` primarily with `{ message }` fallback.
+  - Responsive `FanChatCard` deduplicates sender POST + room broadcast by `_id` and displays loading, unauthenticated, disconnected/reconnecting, empty, moderation (`422`), rate-limit (`429`), and error states.
 - **Official Gemini SDK Wrapper (`@google/genai`)**:
   - Installed `@google/genai` (`^3.12.0`) in `server/`.
   - Reusable wrapper [server/src/services/geminiService.js](server/src/services/geminiService.js) lazily initializes `GoogleGenAI` from `GEMINI_API_KEY` and `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), redacts secrets from errors, and maps missing/invalid keys (`503`), HTTP `429`/quota (`503`), model-not-found (`502`), timeouts (`504`), network errors (`502`), and empty/invalid responses (`502`).
@@ -74,12 +78,18 @@ Full-stack live cricket scoring, ball-by-ball replay, fan predictions, leaderboa
   - Dynamic team-name resolution from `match.teams.teamA`/`teamB` plus generic references (`the batting team`, `the bowling team`, `batting side`, `bowling side`, `the team`, etc.) — no hardcoded team names.
   - Parses explicit (`"over N"`, `"Nth over"`) and relative (`"last completed over"`, `"previous over"`, `"last over"`) overs using authoritative `Ball`-derived `legalBalls`, fetches full persisted deliveries for that over (never truncated by `recentDeliveries` limit 6), handles innings transitions (`fromPreviousInnings: true`), and refuses empty matches, unbowled overs, first-over relative queries, unknown teams, and unsupported categories (bowler stats, individual batter scores, venue, weather, toss, umpires, history) **without calling Gemini**.
   - Responsive `AskMatchCard` with quick-suggestion chips, double-submit guard, and loading/answer/error states.
+- **M7 Product Quality & Accessibility (`client/`)**:
+  - `AuthModal` supports `Escape` close (blocked while submitting), `Tab`/`Shift+Tab` focus trapping, initial input focus, focus restoration to the triggering button, `aria-describedby`, `role="alert"` errors linked to inputs, and small-screen scrolling.
+  - Polite ARIA live regions (`role="status" aria-live="polite" aria-atomic="true"`) on `ScoreboardCard`, `ConnectionBadge`, `BallFeed` (latest delivery only), `FanChatCard` (newest message only), `PredictionPanel`, and `AskMatchCard`; `role="alert"` on errors; `aria-busy="true"` on loading skeletons.
+  - Dynamic ball-pill & badge `aria-label`s via [client/src/services/ballLabels.ts](client/src/services/ballLabels.ts) (defensive against missing/unexpected fields), with decorative symbols hidden (`aria-hidden="true"`).
+  - Semantic landmarks (`<header>`, `<nav>`, `<main>`, `<footer>`), clean heading hierarchy (`1` `<h1>`, `6` `<h2>`), and global `:focus-visible` outlines.
+  - Verified in **Google Chrome** and **Microsoft Edge** (headless CDP) across all 6 viewports (`320×568` through `1920×1080`) with **0 horizontal overflow**.
 
 ### Remaining / Day 4 Pre-Deploy Checklist
-- Interactive 3-browser-profile QA (Admin, Fan 1, Fan 2) and `375×812` mobile viewport visual check (automated browser check was blocked by missing Chrome `DevToolsActivePort`).
 - Fix timing flake in [server/src/scripts/testReplay.js](server/src/scripts/testReplay.js) line 291 (`await` `simulateNextDelivery` instead of fixed `400ms` wait).
 - Add per-IP/per-user rate limiting to public `POST /api/matches/:id/ask` before public deployment.
-- Minor UX polish: clear `predictions`/`chatMessages` on logout/user switch, set initial loading flags on login, refetch chat history on socket reconnect, reset `selectedTargetOver` on innings transition, and add per-ball dedup set in `aiCommentaryService.js`.
+- Optional QA checks: test on **Firefox** (not installed in current environment) and manual NVDA/JAWS/VoiceOver screen-reader audio playback.
+- Optional UX polish: clear `predictions`/`chatMessages` on logout/user switch, set initial loading flags on login, refetch chat history on socket reconnect, reset `selectedTargetOver` on innings transition, and add per-ball dedup set in `aiCommentaryService.js`.
 - Optional: Admin simulation control panel in `client/` and Redis adapter/rate-limiter for multi-instance scaling.
 
 ---
@@ -89,6 +99,8 @@ Full-stack live cricket scoring, ball-by-ball replay, fan predictions, leaderboa
 ```text
 krikbuzz-live/
 ├── client/
+│   ├── scripts/
+│   │   └── testBallLabels.mjs
 │   ├── src/
 │   │   ├── app/
 │   │   │   ├── matches/demo/page.tsx
@@ -109,6 +121,7 @@ krikbuzz-live/
 │   │   │   └── ScoreboardCard.tsx
 │   │   └── services/
 │   │       ├── authApi.ts
+│   │       ├── ballLabels.ts
 │   │       ├── matchApi.ts
 │   │       ├── matchSocket.ts
 │   │       ├── replayBuffer.ts
@@ -170,6 +183,7 @@ krikbuzz-live/
 │   │   ├── app.js
 │   │   └── server.js
 │   ├── .env                 # gitignored (create locally)
+│   ├── .env.example         # template (no secrets)
 │   ├── .gitignore
 │   └── package.json
 ├── PROJECT_CONTEXT.md       # Detailed architecture, QA & verification log
@@ -201,9 +215,10 @@ ADMIN_PASSWORD=your_strong_admin_password
 GEMINI_API_KEY=your_gemini_api_key
 GEMINI_MODEL=gemini-3.5-flash-lite
 AI_COMMENTARY_TIMEOUT_MS=8000
+AI_MODERATION_TIMEOUT_MS=6000
 ```
 
-*(Optional env overrides: `SIMULATOR_INTERVAL_MS` capped at `3000`ms, `AI_TIMEOUT_MS`, `AI_ASK_TIMEOUT_MS`, and comma-separated `CHAT_BLOCKED_TERMS`. Frontend defaults to `http://localhost:5000`; override via `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` in `client/.env.local` if needed.)*
+*(See [server/.env.example](server/.env.example). Optional env overrides: `SIMULATOR_INTERVAL_MS` capped at `3000`ms, `AI_TIMEOUT_MS`, `AI_ASK_TIMEOUT_MS`, and comma-separated `CHAT_BLOCKED_TERMS`. Frontend defaults to `http://localhost:5000`; override via `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` in `client/.env.local` if needed.)*
 
 ### 2. Run the Backend (`server/`)
 
@@ -245,7 +260,7 @@ Open `http://localhost:3000` or `http://localhost:3000/matches/demo`.
 | `GET` | `/api/matches/:id/predictions/me` | Bearer JWT | Returns caller's predictions for the match (`{ matchId, matchTitle, predictions }`) |
 | `GET` | `/api/matches/:id/leaderboard` | Public | Ranked totals from scored predictions (`rank`, `username`, `totalPoints`, `correctPredictions`, `scoredPredictions`) |
 | `GET` | `/api/matches/:id/chat?limit=:n` | Bearer JWT | Chronological chat history (`limit` 1–100, default `50`) |
-| `POST` | `/api/matches/:id/chat` | Bearer JWT | Sanitizes, rate-limits (`429`), moderates (`422`), saves & broadcasts (`201`) |
+| `POST` | `/api/matches/:id/chat` | Bearer JWT | Body `{ text }` (or `{ message }`); sanitizes, rate-limits (`429`), runs local + Gemini AI moderation (`422` blocked / `503` unavailable), saves & broadcasts (`201`) |
 | `POST` | `/api/matches/:id/ask` | Public | Grounded Q&A from MongoDB facts + Gemini (`{ question }` → `{ answer }`) |
 
 ### Socket.IO Events (`path: "/ws"`)
@@ -267,15 +282,23 @@ Open `http://localhost:3000` or `http://localhost:3000/matches/demo`.
 ## Verification & Test Commands
 
 ```bash
+# Backend
 cd server
 npm run test:predictions   # unique index, locking, wides/no-balls, scoring matrix, idempotency
 npm run test:leaderboard   # ranking, tie handling, privacy, pending exclusion
-npm run test:chat          # auth, sanitization, 5/10s rate limit, 422 moderation, room isolation
+npm run test:chat          # auth, {text}/{message}, 5/10s limit, local+Gemini AI moderation (422/503), isolation
 npm run test:gemini        # @google/genai config, redaction, error classification, live check
 npm run test:commentary    # grounding validator, non-blocking async AI, outage safety
 npm run test:ask           # validation, refusals, MongoDB facts, live Gemini check
 npm run test:replay        # sequence replay, race buffering & cricket scoring validation
 npm run test:ws            # 50 simultaneous Socket.IO clients load & latency test
+
+# Frontend
+cd ../client
+npm run test:a11y          # dynamic ball-pill aria-label & announcement unit tests
+npx tsc --noEmit
+npm run lint
+npm run build
 ```
 
 *(Stop any running server on port `5000` before running `npm run test:ws` so two simulators do not write to `demo` simultaneously.)*
@@ -283,12 +306,17 @@ npm run test:ws            # 50 simultaneous Socket.IO clients load & latency te
 ### Latest Verified Results (against live MongoDB Atlas & Gemini)
 - **Predictions (`npm run test:predictions`)**: **10/10 passed** (unique index `uniq_user_match_innings_over` confirmed in Atlas).
 - **Leaderboard (`npm run test:leaderboard`)**: **5/5 passed** (competition ties `1, 1, 3, 4`, pending excluded, 0-point scored user included, no email/password leaked).
-- **Fan Chat (`npm run test:chat`)**: **7/7 passed** (5/10s rolling limit, `422` moderation not saved/broadcast, room isolation).
+- **Fan Chat + Gemini AI Moderation (`npm run test:chat`)**: **9/9 passed** (local pre-filter skips Gemini on obvious abuse; structured JSON validation; 5/5 abuse categories blocked `422` with `DB=0`/`emits=0`; 5/5 AI failure scenarios fail safely `503`; `{ text }` & `{ message }` contracts; 5/10s rolling limit `429`; room isolation; live Gemini check: cricket criticism → `allowed=true, source=ai`, keyword-free threat → `allowed=false, category=threat, source=ai`).
 - **Gemini SDK (`npm run test:gemini`)**: **4/4 passed** (live `gemini-3.5-flash-lite` HTTP `200`, invalid key `503` redacted, missing key `503`).
 - **AI Commentary (`npm run test:commentary`)**: **6/6 passed** (non-blocking simulator returned in `629ms` while slow AI took `700ms`); live `generateCommentaryForBall` with `AI_COMMENTARY_TIMEOUT_MS=8000` returned `status: "ok"` in `1131ms`.
 - **Ask the Match (`npm run test:ask` + targeted bugfix suite)**: **5/5 passed** + **8/8 bugfix checks passed** + live Gemini HTTP `200` on generic batting team (`22` runs), last completed over (`12` runs w/ wide+no-ball after >6 recent deliveries), non-IND/AUS team (`Alpha`, `6` runs), and innings transition fallback.
 - **50-Client Socket.IO Load & Latency (`npm run test:ws`)**: **8/8 passed** — `50/50` clients connected in `199ms`, `250/250` deliveries received (`0` missing/duplicates/out-of-order), `broadcast → client` localhost latency `min=2ms`, `avg=7.84ms`, `p95=14ms`, `max=17ms` (`250/250` within `1000ms`), manual simulate `50/50` (`max=12ms`).
 - **Replay (`npm run test:replay`)**: **4 passed / 1 failed** (line 292 hardcoded `400ms` wait vs `507ms` Atlas write; ball arrived `8ms` late with zero drops — see Day 4 checklist).
-- **Frontend (`client/`)**: `npx tsc --noEmit` **passed** (`0` errors), `npm run lint` **passed** (`0` errors/warnings), `npm run build` (Next.js `16.5.3` Turbopack) **passed** (`/`, `/_not-found`, `/matches/demo` prerendered).
+- **Frontend & M7 Accessibility (`client/`)**:
+  - `npm run test:a11y`: **10/10 passed**
+  - `npx tsc --noEmit`: **passed** (`0` errors)
+  - `npm run lint`: **passed** (`0` errors/warnings)
+  - `npm run build` (Next.js `16.5.3` Turbopack): **passed** (`/`, `/_not-found`, `/matches/demo` prerendered)
+  - **Cross-browser & Responsive (headless CDP)**: **Google Chrome PASS**, **Microsoft Edge PASS** — landmarks, polite ARIA live regions, dynamic ball-pill `aria-label`s, `AuthModal` focus/Tab/`Shift+Tab`/`Escape`/focus-restoration, and **0 horizontal overflow across all 6 viewports** (`320×568`, `375×812`, `430×932`, `768×1024`, `1366×768`, `1920×1080`). Firefox not installed.
 
 See [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for detailed architecture notes, payload contracts, Day 3 QA report, known limitations, and full verification logs.
