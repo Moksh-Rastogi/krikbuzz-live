@@ -19,11 +19,17 @@ krikbuzz-live/
 │   │   │   ├── layout.tsx
 │   │   │   └── page.tsx
 │   │   ├── components/
+│   │   │   ├── AuthContext.tsx
+│   │   │   ├── AuthModal.tsx
 │   │   │   ├── BallFeed.tsx
 │   │   │   ├── ConnectionBadge.tsx
+│   │   │   ├── LeaderboardCard.tsx
 │   │   │   ├── LiveMatchView.tsx
+│   │   │   ├── MyPredictionsCard.tsx
+│   │   │   ├── PredictionPanel.tsx
 │   │   │   └── ScoreboardCard.tsx
 │   │   └── services/
+│   │       ├── authApi.ts
 │   │       ├── matchApi.ts
 │   │       ├── matchSocket.ts
 │   │       ├── replayBuffer.ts
@@ -58,6 +64,7 @@ krikbuzz-live/
 │   │   ├── scripts/
 │   │   │   ├── loadTestSocket.js
 │   │   │   ├── seedAdmin.js
+│   │   │   ├── testLeaderboard.js
 │   │   │   ├── testPredictions.js
 │   │   │   └── testReplay.js
 │   │   ├── services/
@@ -97,7 +104,11 @@ krikbuzz-live/
     - `ConnectionBadge.tsx`: Crisp status badge for `Connecting`, `Live`, `Reconnecting`, `Disconnected`, and `Error`.
     - `ScoreboardCard.tsx`: Mobile-first scoreboard displaying team names, match format/status, runs/wickets, overs, CRR, extras, seq, target/result context, 1st innings summary, and color-coded recent balls strip (last 12).
     - `BallFeed.tsx`: Ball-by-ball commentary list with clear visual distinction for wickets (`W`), sixes (`6`), fours (`4`), extras (`WD`/`NB`), and ordinary deliveries, plus empty state.
-    - `LiveMatchView.tsx`: Orchestrates initial loading skeleton, REST snapshot bootstrap (`GET /api/matches` + `GET /api/matches/:id/balls?since=0`), Socket.IO live sync with replay buffering, manual Disconnect/Reconnect toggle for testing, error state with Retry, and indefinite demo cycle reset detection (`completed` → `live inn 1 seq 1`).
+    - `LeaderboardCard.tsx`: Mobile-first responsive leaderboard table (`Rank`, `Player`, `Correct`, `Points`) backed by `GET /api/matches/:id/leaderboard`, highlights currently logged-in user (`You` badge + emerald row), includes loading skeleton, empty state, error/retry state, and manual Refresh button.
+    - `AuthContext.tsx` & `AuthModal.tsx`: Client auth context backed by `localStorage` (`token` + `user`, synced via `useSyncExternalStore` and custom event) with Sign In / Sign Up modal calling `POST /api/auth/login` and `POST /api/auth/signup` (`services/authApi.ts`).
+    - `PredictionPanel.tsx`: Fan over-prediction UI with all 5 states — **Open** (bucket selector `0–5`/`6–10`/`11+` + Submit button enabled only when selected), **Submitted** (locked pick + confirmation banner), **Locked** (*"Predictions are closed for this over"*, shows existing pick if any), **Completed** (actual runs, pick, `Correct`/`Adjacent`/`Incorrect` badge, `+10`/`+3`/`+0` pts), and **Not logged in** (login prompt). Automatically derives open/locked status from live `Ball` records (including wide/no-ball starts) and lets users switch between recent/current/next over.
+    - `MyPredictionsCard.tsx`: Displays user's real prediction history (`GET /api/matches/:id/predictions/me`) with match name, innings/over, pick, actual runs (`—` when pending), points (`—` when pending), and status badge (`Pending`/`Correct`/`Adjacent`/`Incorrect`), plus unauthenticated, loading, empty, and error/retry states.
+    - `LiveMatchView.tsx`: Orchestrates initial loading skeleton, REST snapshot bootstrap (`GET /api/matches` + `GET /api/matches/:id/balls?since=0`), Socket.IO live sync with replay buffering, manual Disconnect/Reconnect toggle, header Sign In/Sign Out button, error/retry state, indefinite demo cycle reset detection, `<PredictionPanel />`, `<LeaderboardCard />`, `<MyPredictionsCard />`, and `<BallFeed />`. Auto-refreshes both predictions and leaderboard when an over completes or match transitions (`ball.isLegal && ball.score.legalBalls % 6 === 0` or `ball.transitioned !== null`).
   - **Routes (`client/src/app/`)**:
     - `page.tsx` and `matches/demo/page.tsx` both render `<LiveMatchView matchId="demo" />`.
     - Updated `layout.tsx` metadata (`Krikbuzz Live`) and `globals.css` theme tokens.
@@ -171,6 +182,13 @@ krikbuzz-live/
     - Created `server/src/controllers/predictionController.js` (`submitPrediction`) and mounted `POST /api/matches/:id/predictions` behind `protect` (JWT required) in `server/src/routes/matchRoutes.js`.
     - Hooked `scoreOverPredictions` cleanly into `server/src/simulator/demoSimulator.js` after `Ball` + `Match` persistence (non-fatal `try/catch`) whenever `isLegal && legalBalls % 6 === 0` or `inningsNowOver`, and wired `scorePendingCompletedOvers(demoMatch._id)` on startup in `server/src/server.js`.
     - Added `server/src/scripts/testPredictions.js` (`npm run test:predictions`) covering index, scoring matrix, auth/validation, duplicate `409` + `E11000`, wide locking, 8-delivery incomplete over vs 9th-delivery completion, concurrent/sequential idempotency, innings transition partial-over scoring, and startup recovery.
+  - **Leaderboard Backend & Frontend**:
+    - Extended `server/src/services/predictionService.js` with `getMatchLeaderboard(matchId)`: aggregates strictly `status: "scored"` predictions (pending excluded), looks up `User.name` only (no email/password), computes `totalPoints`, `correctPredictions` (`points === 10` exact hits), and `scoredPredictions`, sorts deterministically (`totalPoints DESC`, `correctPredictions DESC`, `username ASC`, `userId ASC`), and applies standard competition ranking (`1, 1, 3, 4`) for ties on `totalPoints`.
+    - Added `getLeaderboard` to `server/src/controllers/predictionController.js` and mounted public `GET /api/matches/:id/leaderboard` in `server/src/routes/matchRoutes.js` (`200` `{ matchId, leaderboard }` / `404` match not found).
+    - Extended `client/src/services/types.ts` (`LeaderboardEntry`, `LeaderboardResponse`) and `client/src/services/matchApi.ts` (`fetchMatchLeaderboard`).
+    - Added `client/src/components/LeaderboardCard.tsx` and mounted it inside `LiveMatchView.tsx` with automatic over-completion refresh and logged-in user highlighting.
+    - Added `server/src/scripts/testLeaderboard.js` (`npm run test:leaderboard`).
+    - Added auth-protected `GET /api/matches/:id/predictions/me` (`getUserMatchPredictions` in `predictionService.js`, `getMyPredictions` in `predictionController.js`, route in `matchRoutes.js`) — previously missing — returning `{ matchId, matchTitle, predictions }` scoped strictly to `req.user._id` so "My Predictions" and locked/completed UI states use real MongoDB data.
 - **Dependencies**: Installed `socket.io` and dev dependency `socket.io-client` in `server/`. All other dependencies were already installed.
 
 ### Socket.IO Realtime Specification
@@ -220,7 +238,10 @@ krikbuzz-live/
 
 ### Predictions API & Test Commands
 
-- **Endpoint**: `POST /api/matches/:id/predictions` (Auth: `Authorization: Bearer <token>`, any authenticated user)
+- **Endpoints**:
+  - `POST /api/matches/:id/predictions` (Auth: `Authorization: Bearer <token>`, any authenticated user)
+  - `GET /api/matches/:id/predictions/me` (Auth: `Authorization: Bearer <token>`, returns `{ matchId, matchTitle, predictions }` scoped to the caller)
+  - `GET /api/matches/:id/leaderboard` (Public, returns `{ matchId, leaderboard }`)
 - **Request Body**: `{ "innings": 1, "over": 2, "bucket": "6-10" }` (`over` is **0-indexed**, matching `Ball.over`: over `0` = balls `0.1–0.6`, over `1` = balls `1.1–1.6`; `bucket` must be `"0-5"`, `"6-10"`, or `"11+"`)
 - **Responses**:
   - `201` `{ message: "Prediction submitted successfully", prediction: { _id, userId, matchId, innings, over, bucket, points: 0, status: "pending", actualRuns: null, actualBucket: null, scoredAt: null, createdAt, updatedAt } }`
@@ -280,7 +301,12 @@ Optional overrides: `LOAD_TEST_CLIENTS=50 LOAD_TEST_BALLS=5 LOAD_TEST_INTERVAL_M
   - Post-Phase-2 50-client regression (`npm run test:ws`, **8/8 passed**): `50/50` connected in `218ms`, `250/250` delivered (`0` missing/dup/out-of-order), `broadcast -> client` `min=2ms`, `avg=5.47ms`, `p95=8ms`, `max=10ms` (`250/250` within `1000ms`), manual simulate broadcast reached `50/50` (`max=11ms`).
   - Predictions backend suite (`npm run test:predictions`, **10/10 passed** against live MongoDB Atlas, all temp data cleaned up): verified unique compound index `uniq_user_match_innings_over`, full scoring matrix (`0-5`/`6-10`/`11+`, exact=`10`, adjacent=`3`, other=`0`), auth/validation (`401`/`400`/`404`), valid submissions (`201 pending`), duplicate rejection (API `409` + DB `E11000`), wide locks target over immediately while next over stays open (`409` vs `201`), 8-delivery over with 2 wides + 1 no-ball (5 legal) stayed pending and scored `0/3/10` on the 9th delivery (6th legal, 12 total runs → `11+`), concurrent + sequential idempotency (`scoredCount=0`, `scoredAt` & `points` unchanged), over 1 (`6-10` → `3/10/3`) & innings transition partial-over scoring (`over 3`, `0` runs → `10` pts, inn1 locked `409`), and startup recovery (`rec1=1`, `rec2=0`).
   - Post-Predictions regressions against live MongoDB Atlas: `npm run test:replay` **7/7 passed**, `npm run test:ws` **8/8 passed** (`50/50` clients connected in `84ms`, `250/250` delivered, `broadcast -> client` `min=2ms`, `avg=6.82ms`, `p95=12ms`, `max=13ms`, `persist -> client` `max=254ms`, manual simulate `50/50` `max=10ms`).
+  - Leaderboard suite (`npm run test:leaderboard`, **5/5 passed** against live MongoDB Atlas, all temp data cleaned up): nonexistent match (`404`), empty leaderboard (`200 []`), pending predictions excluded (`0` scored → `[]`), 5-user multi-over scoring with standard competition ties (`1:Alice:20:2`, `1:Bob:20:2`, `3:Carol:13:1`, `4:Dave:3:0`, `EvePending` excluded) + zero `email`/`password` leaked, and lower-rank tie consistency (`4:Dave:3:0`, `4:EvePending:3:0`).
+  - Post-Leaderboard `npm run test:predictions` regression: **10/10 passed**.
+  - Fan Prediction UI & `GET /api/matches/:id/predictions/me` E2E suite (**6/6 passed** against live MongoDB Atlas, all temp data cleaned up): unauthenticated blocked (`401` on `POST` and `GET /me`), empty `/me` (`200 []`) + `404` unknown match, fan submit (`201`), duplicate (`409`), multi-user isolation, `/me` scoped to caller + pending excluded from leaderboard, over locked after first ball (`409`), and scored `/me` (`8` runs, `"6-10"`, `10` pts) + leaderboard sync (`Fan One: 10/1`, `Fan Two: 3/0`).
+  - Post-Prediction-UI regressions: `npm run test:predictions` **10/10**, `npm run test:leaderboard` **5/5**, `npm run test:replay` **7/7**.
 - `client`:
+  - Post-Prediction-UI `npx tsc --noEmit` → passed (0 errors); `npm run lint` → passed (0 errors, 0 warnings).
   - `npx tsc --noEmit` → passed (0 errors).
   - `npm run lint` → passed (0 errors, 0 warnings).
   - `next dev --port 3000` (running alongside backend `:5000`) → `GET /` returned HTTP `200` (`288ms`) and `GET /matches/demo` returned HTTP `200` (`44ms`) with SSR HTML containing `Krikbuzz Live`.
@@ -316,10 +342,11 @@ npm run dev
   - When replaying via `since` across an innings transition (`seq` resets per innings), clients should include `innings=1|2` to avoid mixing innings 1 and innings 2 deliveries.
 - **Known Issues / Limitations (Predictions)**:
   - `demo` cycles infinitely after completion by deleting `Ball` records and restarting innings 1; existing `Prediction` documents are intentionally retained for audit/idempotency, so a user who already predicted `demo` innings `1` over `0` in an earlier cycle will hit `409` on the same `(userId, "demo", 1, 0)` tuple in a later cycle (a cycle/round ID would be needed if cross-cycle re-predictions are desired later).
-  - Read endpoints for listing a user's predictions or a leaderboard (`GET /api/predictions/me`, `GET /api/leaderboard`) and frontend prediction UI have not been requested/implemented yet.
-  - `over` is **0-indexed** to match `Ball.over` (`0` = 1st over, balls `0.1–0.6`).
+  - `GET /api/matches/:id/predictions/me` is now implemented (returns the user's predictions for a single match; a cross-match `GET /api/predictions/me` is not yet implemented).
+  - Visual browser verification of the new Prediction UI, Auth Modal, and mobile `375×812` layout was not run interactively (Chrome remote debugging `DevToolsActivePort` not enabled in this environment).
+  - `over` is **0-indexed** in the backend API (`0` = balls `0.1–0.6`) and displayed 1-indexed in UI labels (`Over 1 (index 0)`).
 - **Remaining Work**:
-  - Enable Chrome remote debugging (or inspect manually at `http://localhost:3000` and `http://localhost:3000/matches/demo`) to complete visual two-tab UI and `375×812` mobile responsive verification.
-  - Auth UI (signup/login) and admin simulation control panel in `client/` (using existing `/api/auth/*` and `POST /api/matches/:id/simulate`).
+  - Visual/interactive browser verification at `http://localhost:3000` and `http://localhost:3000/matches/demo` (signup/login, submit prediction, watch auto-lock on wide/ball, watch scoring + leaderboard refresh).
+  - Admin simulation control panel in `client/` (using existing `POST /api/matches/:id/simulate` with `admin` role).
   - Optional future production hardening: Redis Socket.IO adapter + distributed lock for multi-instance scaling, and WAN/mobile load testing.
 - Remaining modular backend folder (`utils/`) is ready for upcoming feature implementation.

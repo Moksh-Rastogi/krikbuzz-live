@@ -1,4 +1,11 @@
-import type { BallRecord, MatchSummary } from "./types";
+import type {
+  BallRecord,
+  LeaderboardResponse,
+  MatchSummary,
+  MyPredictionsResponse,
+  SubmitPredictionInput,
+  SubmitPredictionResponse,
+} from "./types";
 
 const DEFAULT_API_URL = "http://localhost:5000";
 
@@ -86,4 +93,103 @@ export const fetchMatchBalls = async (
     "Failed to load ball history"
   );
   return Array.isArray(data.balls) ? data.balls : [];
+};
+
+export const fetchMatchLeaderboard = async (
+  matchId: string,
+  signal?: AbortSignal
+): Promise<LeaderboardResponse> => {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/matches/${encodeURIComponent(matchId)}/leaderboard`,
+    {
+      method: "GET",
+      cache: "no-store",
+      signal,
+    }
+  );
+
+  const data = await parseJsonOrThrow<LeaderboardResponse>(
+    res,
+    "Failed to load leaderboard"
+  );
+  return {
+    matchId: data.matchId || matchId,
+    leaderboard: Array.isArray(data.leaderboard) ? data.leaderboard : [],
+  };
+};
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export const submitPrediction = async (
+  matchId: string,
+  payload: SubmitPredictionInput,
+  token: string
+): Promise<SubmitPredictionResponse> => {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/matches/${encodeURIComponent(matchId)}/predictions`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+
+  if (!res.ok) {
+    let message = "Failed to submit prediction";
+    try {
+      const body = (await res.json()) as { message?: string; error?: string };
+      message = body.message || body.error || message;
+    } catch {
+      // keep fallback
+    }
+    throw new ApiError(res.status, message);
+  }
+
+  return (await res.json()) as SubmitPredictionResponse;
+};
+
+export const fetchMyPredictions = async (
+  matchId: string,
+  token: string,
+  signal?: AbortSignal
+): Promise<MyPredictionsResponse> => {
+  const res = await fetch(
+    `${getApiBaseUrl()}/api/matches/${encodeURIComponent(matchId)}/predictions/me`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      cache: "no-store",
+      signal,
+    }
+  );
+
+  if (!res.ok) {
+    let message = "Failed to load your predictions";
+    try {
+      const body = (await res.json()) as { message?: string; error?: string };
+      message = body.message || body.error || message;
+    } catch {
+      // keep fallback
+    }
+    throw new ApiError(res.status, message);
+  }
+
+  const data = (await res.json()) as MyPredictionsResponse;
+  return {
+    matchId: data.matchId || matchId,
+    matchTitle: data.matchTitle || matchId,
+    predictions: Array.isArray(data.predictions) ? data.predictions : [],
+  };
 };

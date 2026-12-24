@@ -143,3 +143,61 @@ export interface ReplayErrorPayload {
   innings: 1 | 2 | null;
   message: string;
 }
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  username: string;
+  totalPoints: number;
+  correctPredictions: number;
+  scoredPredictions: number;
+}
+
+export interface LeaderboardResponse {
+  matchId: string;
+  leaderboard: LeaderboardEntry[];
+}
+
+export type PredictionBucket = "0-5" | "6-10" | "11+";
+export type PredictionStatus = "pending" | "scored";
+
+export interface AuthUser {
+  id: string | null;
+  name: string;
+  email: string;
+  role: "fan" | "admin";
+}
+
+export interface PredictionRecord {
+  _id: string;
+  userId: string;
+  matchId: string;
+  matchTitle?: string;
+  innings: 1 | 2;
+  over: number;
+  bucket: PredictionBucket;
+  points: number;
+  status: PredictionStatus;
+  actualRuns: number | null;
+  actualBucket: PredictionBucket | null;
+  scoredAt: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SubmitPredictionInput {
+  innings: 1 | 2;
+  over: number;
+  bucket: PredictionBucket;
+}
+
+export interface SubmitPredictionResponse {
+  message: string;
+  prediction: PredictionRecord;
+}
+
+export interface MyPredictionsResponse {
+  matchId: string;
+  matchTitle: string;
+  predictions: PredictionRecord[];
+}

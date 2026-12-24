@@ -1,7 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchMatchBalls, fetchMatchById } from "@/services/matchApi";
+import {
+  ApiError,
+  fetchMatchBalls,
+  fetchMatchById,
+  fetchMyPredictions,
+} from "@/services/matchApi";
 import { createMatchSocket, type MatchSocketClient } from "@/services/matchSocket";
 import { createReplayProcessor, type ReplayBall } from "@/services/replayBuffer";
 import type {
@@ -9,9 +14,15 @@ import type {
   ConnectionState,
   LiveBallEvent,
   MatchSummary,
+  PredictionRecord,
   ReplayPayload,
 } from "@/services/types";
+import { useAuth } from "./AuthContext";
+import { AuthModal } from "./AuthModal";
 import { BallFeed } from "./BallFeed";
+import { LeaderboardCard } from "./LeaderboardCard";
+import { MyPredictionsCard } from "./MyPredictionsCard";
+import { PredictionPanel } from "./PredictionPanel";
 import { ScoreboardCard } from "./ScoreboardCard";
 
 interface LiveMatchViewProps {
@@ -28,6 +39,9 @@ const formatOvers = (legalBalls: number): string => {
 };
 
 export function LiveMatchView({ matchId }: LiveMatchViewProps) {
+  const { token, user, isAuthenticated, logout } = useAuth();
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
   const [match, setMatch] = useState<MatchSummary | null>(null);
   const [balls, setBalls] = useState<BallRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -36,6 +50,11 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
     useState<ConnectionState>("connecting");
   const [connectionDetail, setConnectionDetail] = useState<string | undefined>();
   const [retryCount, setRetryCount] = useState(0);
+  const [leaderboardRefresh, setLeaderboardRefresh] = useState(0);
+  const [predictionsRefresh, setPredictionsRefresh] = useState(0);
+  const [predictions, setPredictions] = useState<PredictionRecord[]>([]);
+  const [predictionsLoading, setPredictionsLoading] = useState(false);
+  const [predictionsError, setPredictionsError] = useState<string | null>(null);
 
   const socketClientRef = useRef<MatchSocketClient | null>(null);
   const matchRef = useRef<MatchSummary | null>(null);
@@ -47,6 +66,60 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
   useEffect(() => {
     matchRef.current = match;
   }, [match]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !token) {
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const loadMyPredictions = async () => {
+      try {
+        const data = await fetchMyPredictions(matchId, token, controller.signal);
+        if (cancelled) return;
+        setPredictions(data.predictions);
+        setPredictionsError(null);
+      } catch (err) {
+        if (cancelled || controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401) {
+          logout();
+          return;
+        }
+        setPredictionsError(
+          err instanceof Error ? err.message : "Failed to load your predictions"
+        );
+      } finally {
+        if (!cancelled) {
+          setPredictionsLoading(false);
+        }
+      }
+    };
+
+    void loadMyPredictions();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [matchId, isAuthenticated, token, predictionsRefresh, logout]);
+
+  const handlePredictionCreated = useCallback((created: PredictionRecord) => {
+    setPredictions((prev) => {
+      const exists = prev.some((p) => p._id === created._id);
+      if (exists) return prev;
+      return [created, ...prev].sort((a, b) => {
+        if (a.innings !== b.innings) return b.innings - a.innings;
+        return b.over - a.over;
+      });
+    });
+  }, []);
+
+  const handleRefreshPredictions = useCallback(() => {
+    setPredictionsLoading(true);
+    setPredictionsRefresh((n) => n + 1);
+  }, []);
 
   const applyProcessedBall = useCallback((ball: ReplayBall) => {
     const key = `${ball.innings}:${ball.seq}`;
@@ -68,6 +141,17 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
       const nextInn: 1 | 2 = ball.currentInnings === 2 ? 2 : 1;
       currentInningsRef.current = nextInn;
       lastStatusRef.current = ball.status;
+
+      // Refresh predictions & leaderboard automatically when an over finishes or match transitions.
+      if (
+        (ball.isLegal &&
+          ball.score.legalBalls > 0 &&
+          ball.score.legalBalls % 6 === 0) ||
+        ball.transitioned !== null
+      ) {
+        setLeaderboardRefresh((n) => n + 1);
+        setPredictionsRefresh((n) => n + 1);
+      }
 
       setMatch((prev) => {
         if (!prev) return prev;
@@ -381,10 +465,11 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
 
   const currentInningsBalls = balls.filter((b) => b.innings === match.currentInnings);
   const recentBalls = currentInningsBalls.slice(-12);
+  const visiblePredictions = isAuthenticated ? predictions : [];
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 py-4 sm:gap-5 sm:px-4 sm:py-6">
-      <div className="flex items-center justify-between gap-2 px-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-2">
           <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-xs font-extrabold text-white">
             KB
@@ -394,15 +479,40 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={handleToggleConnection}
-          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50"
-        >
-          {connectionState === "connected" || connectionState === "connecting"
-            ? "Disconnect"
-            : "Reconnect"}
-        </button>
+        <div className="flex items-center gap-2">
+          {isAuthenticated && user ? (
+            <>
+              <span className="hidden text-xs font-medium text-slate-600 sm:inline">
+                {user.name}
+              </span>
+              <button
+                type="button"
+                onClick={logout}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50"
+              >
+                Sign Out
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
+            >
+              Sign In
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleToggleConnection}
+            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50"
+          >
+            {connectionState === "connected" || connectionState === "connecting"
+              ? "Disconnect"
+              : "Reconnect"}
+          </button>
+        </div>
       </div>
 
       {connectionState === "reconnecting" && (
@@ -430,7 +540,38 @@ export function LiveMatchView({ matchId }: LiveMatchViewProps) {
         connectionDetail={connectionDetail}
       />
 
+      <PredictionPanel
+        match={match}
+        currentInningsBalls={currentInningsBalls}
+        predictions={visiblePredictions}
+        isAuthenticated={isAuthenticated}
+        token={token}
+        onRequestLogin={() => setAuthModalOpen(true)}
+        onUnauthorized={logout}
+        onPredictionCreated={handlePredictionCreated}
+        onRefreshPredictions={handleRefreshPredictions}
+      />
+
+      <LeaderboardCard
+        matchId={matchId}
+        currentUserId={user?.id ?? null}
+        currentUsername={user?.name ?? null}
+        refreshSignal={leaderboardRefresh}
+      />
+
+      <MyPredictionsCard
+        predictions={visiblePredictions}
+        matchTitle={match.title}
+        isAuthenticated={isAuthenticated}
+        isLoading={predictionsLoading}
+        error={predictionsError}
+        onRetry={handleRefreshPredictions}
+        onRequestLogin={() => setAuthModalOpen(true)}
+      />
+
       <BallFeed balls={currentInningsBalls} innings={match.currentInnings} />
+
+      <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
     </main>
   );
 }

@@ -1,4 +1,8 @@
-const { submitPredictionForMatch } = require("../services/predictionService");
+const {
+  submitPredictionForMatch,
+  getMatchLeaderboard,
+  getUserMatchPredictions,
+} = require("../services/predictionService");
 
 const submitPrediction = async (req, res, next) => {
   try {
@@ -58,4 +62,30 @@ const submitPrediction = async (req, res, next) => {
   }
 };
 
-module.exports = { submitPrediction };
+const getLeaderboard = async (req, res, next) => {
+  try {
+    const { id: matchId } = req.params;
+    const result = await getMatchLeaderboard(matchId);
+    return res.status(200).json(result);
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    return next(error);
+  }
+};
+
+const getMyPredictions = async (req, res, next) => {
+  try {
+    const { id: matchId } = req.params;
+    const result = await getUserMatchPredictions(req.user._id, matchId);
+    return res.status(200).json(result);
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    return next(error);
+  }
+};
+
+module.exports = { submitPrediction, getLeaderboard, getMyPredictions };

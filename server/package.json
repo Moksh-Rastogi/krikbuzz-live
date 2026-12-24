@@ -10,6 +10,7 @@
     "test:ws": "node src/scripts/loadTestSocket.js",
     "test:replay": "node src/scripts/testReplay.js",
     "test:predictions": "node src/scripts/testPredictions.js",
+    "test:leaderboard": "node src/scripts/testLeaderboard.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

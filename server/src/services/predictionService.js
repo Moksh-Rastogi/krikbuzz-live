@@ -292,6 +292,106 @@ const scorePendingCompletedOvers = async (matchId) => {
   return { totalScored, checkedOvers: pendingOvers.length };
 };
 
+const getMatchLeaderboard = async (matchId) => {
+  const matchExists = await Match.exists({ _id: matchId });
+  if (!matchExists) {
+    throw createHttpError(404, "Match not found");
+  }
+
+  const rows = await Prediction.aggregate([
+    {
+      $match: {
+        matchId,
+        status: "scored",
+      },
+    },
+    {
+      $group: {
+        _id: "$userId",
+        totalPoints: { $sum: "$points" },
+        correctPredictions: {
+          $sum: { $cond: [{ $eq: ["$points", 10] }, 1, 0] },
+        },
+        scoredPredictions: { $sum: 1 },
+      },
+    },
+    {
+      $lookup: {
+        from: "users",
+        localField: "_id",
+        foreignField: "_id",
+        pipeline: [{ $project: { _id: 0, name: 1 } }],
+        as: "user",
+      },
+    },
+    {
+      $project: {
+        _id: 0,
+        userId: { $toString: "$_id" },
+        username: {
+          $ifNull: [{ $arrayElemAt: ["$user.name", 0] }, "Unknown"],
+        },
+        totalPoints: 1,
+        correctPredictions: 1,
+        scoredPredictions: 1,
+      },
+    },
+    {
+      $sort: {
+        totalPoints: -1,
+        correctPredictions: -1,
+        username: 1,
+        userId: 1,
+      },
+    },
+  ]);
+
+  // Standard competition ranking (1, 1, 3, 4) for ties on totalPoints.
+  const leaderboard = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const rank =
+      i > 0 && row.totalPoints === rows[i - 1].totalPoints
+        ? leaderboard[i - 1].rank
+        : i + 1;
+
+    leaderboard.push({
+      rank,
+      userId: row.userId,
+      username: row.username,
+      totalPoints: row.totalPoints,
+      correctPredictions: row.correctPredictions,
+      scoredPredictions: row.scoredPredictions,
+    });
+  }
+
+  return {
+    matchId,
+    leaderboard,
+  };
+};
+
+const getUserMatchPredictions = async (userId, matchId) => {
+  const match = await Match.findById(matchId).select("_id title").lean();
+  if (!match) {
+    throw createHttpError(404, "Match not found");
+  }
+
+  const predictions = await Prediction.find({ userId, matchId })
+    .sort({ innings: -1, over: -1, createdAt: -1 })
+    .select("-__v")
+    .lean();
+
+  return {
+    matchId: match._id,
+    matchTitle: match.title,
+    predictions: predictions.map((p) => ({
+      ...p,
+      matchTitle: match.title,
+    })),
+  };
+};
+
 module.exports = {
   PREDICTION_BUCKETS,
   getBucketForRuns,
@@ -300,4 +400,6 @@ module.exports = {
   submitPredictionForMatch,
   scoreOverPredictions,
   scorePendingCompletedOvers,
+  getMatchLeaderboard,
+  getUserMatchPredictions,
 };
