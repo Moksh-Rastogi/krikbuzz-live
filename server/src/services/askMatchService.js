@@ -16,10 +16,28 @@ const INSUFFICIENT_DATA_ANSWER =
 // Categories explicitly NOT stored in the current Match/Ball MongoDB schemas.
 const UNSUPPORTED_PATTERNS = [
   /\b(who bowled|bowler|bowling figures|economy rate|most wickets by|bowler stats|hat-?trick by)\b/i,
-  /\b(top scorer|highest scorer|batting average|strike rate|individual score|runs scored by|how many runs (has|did) (?!india|australia|ind\b|aus\b)[a-z]+)\b/i,
+  /\b(top scorer|highest scorer|batting average|strike rate|individual score|runs scored by)\b/i,
   /\b(venue|stadium|where is the match|pitch report|weather|rain forecast|toss|who won the toss|umpire|crowd|attendance)\b/i,
   /\b(head[- ]to[- ]head|world cup|previous match|last match|career|icc ranking|history between)\b/i,
 ];
+
+const GENERIC_TEAM_SUBJECTS = new Set([
+  "the batting team",
+  "batting team",
+  "the bowling team",
+  "bowling team",
+  "the batting side",
+  "batting side",
+  "the bowling side",
+  "bowling side",
+  "the team",
+  "either team",
+  "both teams",
+  "this team",
+]);
+
+const RELATIVE_LAST_OVER_REGEX =
+  /\b(?:(?:last|previous)\s+completed\s+over|(?:previous|prior|last)\s+over)\b/i;
 
 let askProviderOverride = null;
 
@@ -57,39 +75,117 @@ const sanitizeQuestion = (raw) => {
 };
 
 const isUnsupportedQuestion = (question, match) => {
-  // Check team names dynamically so team-score questions are never mistakenly flagged.
-  const teamAName = match.teams?.teamA?.name?.toLowerCase() || "";
-  const teamBName = match.teams?.teamB?.name?.toLowerCase() || "";
-  const teamAShort = match.teams?.teamA?.shortName?.toLowerCase() || "";
-  const teamBShort = match.teams?.teamB?.shortName?.toLowerCase() || "";
+  if (UNSUPPORTED_PATTERNS.some((regex) => regex.test(question))) {
+    return true;
+  }
+
+  // Resolve team names dynamically from the Match document (never hardcode teams).
+  const teamAliases = [
+    match?.teams?.teamA?.name,
+    match?.teams?.teamA?.shortName,
+    match?.teams?.teamB?.name,
+    match?.teams?.teamB?.shortName,
+  ]
+    .filter((value) => typeof value === "string" && value.trim().length > 0)
+    .map((value) => value.trim().toLowerCase());
 
   const lower = question.toLowerCase();
-  const asksTeamRunsMatch = lower.match(/how many runs (?:has|did) ([a-z][a-z\s]{0,30})/i);
-  if (asksTeamRunsMatch) {
-    const subject = asksTeamRunsMatch[1].trim().split(/\s+/)[0];
-    const isKnownTeam = [teamAName, teamBName, teamAShort, teamBShort].some(
-      (t) => t && (subject === t || subject.startsWith(t) || t.startsWith(subject))
+  const asksEntityStatMatch = lower.match(
+    /\bhow many (?:runs|wickets) (?:has|have|did) ([a-z0-9][a-z0-9\s.'-]{0,40}?)(?:\s+(?:scored?|made|make|got|get|hit|lost|lose|taken|take|conceded?|allowed?|given|give|had|have|chased?|needed?|batted|bat|bowled|bowl|accumulated|put up|yet)\b|[?.!]|$)/i
+  );
+
+  if (asksEntityStatMatch) {
+    const subject = asksEntityStatMatch[1].replace(/\s+/g, " ").trim().toLowerCase();
+
+    const isPassiveOrGenericMatchStat =
+      /^(?:fallen|been\s+(?:scored|lost|taken|conceded))$/.test(subject) ||
+      GENERIC_TEAM_SUBJECTS.has(subject) ||
+      /\bover\b/.test(subject);
+
+    const isKnownTeam = teamAliases.some(
+      (alias) =>
+        subject === alias ||
+        subject === `the ${alias}` ||
+        subject === `${alias} team` ||
+        subject === `${alias} side`
     );
-    if (!isKnownTeam) {
+
+    if (!isPassiveOrGenericMatchStat && !isKnownTeam) {
       return true;
     }
   }
 
-  return UNSUPPORTED_PATTERNS.some((regex) => regex.test(question));
+  return false;
 };
 
-const extractRequestedOver = (question) => {
-  const match = question.match(/\bover\s+(\d+)\b/i);
-  if (match) {
-    const num = Number.parseInt(match[1], 10);
-    // Treat "over 0" as index 0, "over N" (N >= 1) as 1-indexed human over -> index N - 1.
-    return num === 0 ? 0 : num - 1;
+const extractRequestedOver = (question, match = null, inningsScores = null) => {
+  const curInnings = match?.currentInnings === 2 ? 2 : 1;
+
+  if (RELATIVE_LAST_OVER_REGEX.test(question)) {
+    // Prefer authoritative Ball-derived scores when provided.
+    const inn1Legal =
+      inningsScores?.[1]?.legalBalls ??
+      (curInnings === 1 ? match?.score?.legalBalls ?? 0 : 0);
+    const inn2Legal =
+      inningsScores?.[2]?.legalBalls ??
+      (curInnings === 2 ? match?.score?.legalBalls ?? 0 : 0);
+
+    const curCompleted = Math.floor((curInnings === 1 ? inn1Legal : inn2Legal) / 6);
+    if (curCompleted >= 1) {
+      return {
+        isRelative: true,
+        innings: curInnings,
+        overIndex: curCompleted - 1,
+        fromPreviousInnings: false,
+      };
+    }
+
+    // Handle innings transition: if innings 2 has no completed over yet,
+    // fall back to innings 1's last completed over (explicitly tagged as innings 1).
+    if (curInnings === 2) {
+      const inn1Completed = Math.floor(inn1Legal / 6);
+      if (inn1Completed >= 1) {
+        return {
+          isRelative: true,
+          innings: 1,
+          overIndex: inn1Completed - 1,
+          fromPreviousInnings: true,
+        };
+      }
+    }
+
+    return {
+      isRelative: true,
+      innings: curInnings,
+      overIndex: null,
+      unavailable: true,
+      reason: "no_completed_over",
+    };
   }
+
+  const explicit = question.match(/\bover\s+(\d+)\b/i);
+  if (explicit) {
+    const num = Number.parseInt(explicit[1], 10);
+    // Treat "over 0" as index 0, "over N" (N >= 1) as 1-indexed human over -> index N - 1.
+    return {
+      isRelative: false,
+      innings: curInnings,
+      overIndex: num === 0 ? 0 : num - 1,
+      fromPreviousInnings: false,
+    };
+  }
+
   const ordinal = question.match(/\b(\d+)(?:st|nd|rd|th)\s+over\b/i);
   if (ordinal) {
     const num = Number.parseInt(ordinal[1], 10);
-    return num >= 1 ? num - 1 : 0;
+    return {
+      isRelative: false,
+      innings: curInnings,
+      overIndex: num >= 1 ? num - 1 : 0,
+      fromPreviousInnings: false,
+    };
   }
+
   return null;
 };
 
@@ -110,15 +206,60 @@ const retrieveMatchFacts = async (match, question) => {
       .lean(),
   ]);
 
-  const requestedOverIdx = extractRequestedOver(question);
+  const requestedOver = extractRequestedOver(question, match, { 1: inn1, 2: inn2 });
   let requestedOverStats = null;
-  if (requestedOverIdx !== null && requestedOverIdx >= 0 && requestedOverIdx < match.oversPerInnings) {
-    const overStats = await getOverStats(matchId, match.currentInnings, requestedOverIdx);
+
+  if (requestedOver?.unavailable) {
     requestedOverStats = {
-      innings: match.currentInnings,
-      overNumber1Indexed: requestedOverIdx + 1,
-      overIndex0Indexed: requestedOverIdx,
+      innings: requestedOver.innings,
+      isRelative: true,
+      unavailable: true,
+      reason: requestedOver.reason,
+      totalDeliveries: 0,
+    };
+  } else if (
+    requestedOver !== null &&
+    requestedOver.overIndex !== null &&
+    requestedOver.overIndex >= 0 &&
+    requestedOver.overIndex < match.oversPerInnings
+  ) {
+    const targetInnings = requestedOver.innings;
+    const targetOverIdx = requestedOver.overIndex;
+
+    const [overStats, overDeliveries] = await Promise.all([
+      getOverStats(matchId, targetInnings, targetOverIdx),
+      Ball.find({ matchId, innings: targetInnings, over: targetOverIdx })
+        .sort({ seq: 1 })
+        .select("innings seq over ball runs extras extraType isLegal wicket commentary -_id")
+        .lean(),
+    ]);
+
+    const overBattingTeam =
+      targetInnings === 1 ? match.teams.teamA.name : match.teams.teamB.name;
+    const overBowlingTeam =
+      targetInnings === 1 ? match.teams.teamB.name : match.teams.teamA.name;
+
+    requestedOverStats = {
+      innings: targetInnings,
+      battingTeam: overBattingTeam,
+      bowlingTeam: overBowlingTeam,
+      isLastCompletedOver: Boolean(requestedOver.isRelative),
+      fromPreviousInnings: Boolean(requestedOver.fromPreviousInnings),
+      overNumber1Indexed: targetOverIdx + 1,
+      overIndex0Indexed: targetOverIdx,
       ...overStats,
+      deliveries: overDeliveries.map((b) => ({
+        innings: b.innings,
+        seq: b.seq,
+        overBall: `${b.over}.${b.ball}`,
+        runs: b.runs,
+        extras: b.extras,
+        extraType: b.extraType,
+        isLegal: b.isLegal,
+        isWicket: Boolean(b.wicket?.isWicket),
+        playerOut: b.wicket?.isWicket ? b.wicket.playerOut || null : null,
+        commentary: b.commentary || "",
+      })),
     };
   }
 
@@ -258,6 +399,14 @@ const askMatch = async (matchId, rawQuestion) => {
     };
   }
 
+  // If user asked about a relative last completed over before any over has finished.
+  if (facts.requestedOverStats?.unavailable) {
+    return {
+      answer:
+        "I don't have enough data for the last completed over yet because no over has been completed in this match.",
+    };
+  }
+
   // If user asked about a specific over that has not been bowled yet.
   if (facts.requestedOverStats && facts.requestedOverStats.totalDeliveries === 0) {
     return {
@@ -314,6 +463,8 @@ module.exports = {
   INSUFFICIENT_DATA_ANSWER,
   setAskProviderOverride,
   sanitizeQuestion,
+  isUnsupportedQuestion,
+  extractRequestedOver,
   retrieveMatchFacts,
   buildAskPrompt,
   askMatch,
