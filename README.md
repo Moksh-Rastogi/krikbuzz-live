@@ -77,7 +77,12 @@ Full-stack live cricket scoring, ball-by-ball replay, fan predictions, leaderboa
   - [server/src/services/askMatchService.js](server/src/services/askMatchService.js) validates & sanitizes `question` (`1..300` chars), retrieves authoritative MongoDB match/ball statistics first, and instructs Gemini to answer strictly from supplied facts.
   - Dynamic team-name resolution from `match.teams.teamA`/`teamB` plus generic references (`the batting team`, `the bowling team`, `batting side`, `bowling side`, `the team`, etc.) — no hardcoded team names.
   - Parses explicit (`"over N"`, `"Nth over"`) and relative (`"last completed over"`, `"previous over"`, `"last over"`) overs using authoritative `Ball`-derived `legalBalls`, fetches full persisted deliveries for that over (never truncated by `recentDeliveries` limit 6), handles innings transitions (`fromPreviousInnings: true`), and refuses empty matches, unbowled overs, first-over relative queries, unknown teams, and unsupported categories (bowler stats, individual batter scores, venue, weather, toss, umpires, history) **without calling Gemini**.
-  - Responsive `AskMatchCard` with quick-suggestion chips, double-submit guard, and loading/answer/error states.
+  - Responsive `AskMatchCard` with quick-suggestion chips, double-submit guard, recent Q&A history (up to 5), and loading/answer/error states.
+- **Bonus — Voice-Enabled Ask the Match (`client/`)**:
+  - Unified ChatGPT-style input composer inside `AskMatchCard`: single auto-resizing `<textarea>` (`placeholder="Ask anything about this match..."`, `Enter` submits, `Shift + Enter` inserts a newline) with **microphone** and **send** buttons inside the composer.
+  - Speech-to-Text via Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) in [client/src/services/speech.ts](client/src/services/speech.ts) populates the same editable `question` state (**never auto-submits**), reuses the exact same `POST /api/matches/:id/ask` endpoint (zero backend changes, zero new dependencies), and handles permission denial, missing mic, errors, and unsupported browsers gracefully.
+  - Optional manual Text-to-Speech **Listen / Stop** button per AI response via `window.speechSynthesis` (cancels prior playback when switching responses, cleans up on unmount).
+  - *Production note*: Web Speech API requires **HTTPS** (or `localhost`) and user microphone permission; Firefox desktop lacks default `SpeechRecognition` support and falls back to text input.
 - **M7 Product Quality & Accessibility (`client/`)**:
   - `AuthModal` supports `Escape` close (blocked while submitting), `Tab`/`Shift+Tab` focus trapping, initial input focus, focus restoration to the triggering button, `aria-describedby`, `role="alert"` errors linked to inputs, and small-screen scrolling.
   - Polite ARIA live regions (`role="status" aria-live="polite" aria-atomic="true"`) on `ScoreboardCard`, `ConnectionBadge`, `BallFeed` (latest delivery only), `FanChatCard` (newest message only), `PredictionPanel`, and `AskMatchCard`; `role="alert"` on errors; `aria-busy="true"` on loading skeletons.
@@ -100,7 +105,8 @@ Full-stack live cricket scoring, ball-by-ball replay, fan predictions, leaderboa
 krikbuzz-live/
 ├── client/
 │   ├── scripts/
-│   │   └── testBallLabels.mjs
+│   │   ├── testBallLabels.mjs
+│   │   └── testSpeech.mjs
 │   ├── src/
 │   │   ├── app/
 │   │   │   ├── matches/demo/page.tsx
@@ -125,6 +131,7 @@ krikbuzz-live/
 │   │       ├── matchApi.ts
 │   │       ├── matchSocket.ts
 │   │       ├── replayBuffer.ts
+│   │       ├── speech.ts
 │   │       └── types.ts
 │   ├── eslint.config.mjs
 │   ├── next.config.ts
@@ -296,6 +303,7 @@ npm run test:ws            # 50 simultaneous Socket.IO clients load & latency te
 # Frontend
 cd ../client
 npm run test:a11y          # dynamic ball-pill aria-label & announcement unit tests
+npm run test:speech        # speech recognition/synthesis helper unit tests
 npx tsc --noEmit
 npm run lint
 npm run build
@@ -312,11 +320,13 @@ npm run build
 - **Ask the Match (`npm run test:ask` + targeted bugfix suite)**: **5/5 passed** + **8/8 bugfix checks passed** + live Gemini HTTP `200` on generic batting team (`22` runs), last completed over (`12` runs w/ wide+no-ball after >6 recent deliveries), non-IND/AUS team (`Alpha`, `6` runs), and innings transition fallback.
 - **50-Client Socket.IO Load & Latency (`npm run test:ws`)**: **8/8 passed** — `50/50` clients connected in `199ms`, `250/250` deliveries received (`0` missing/duplicates/out-of-order), `broadcast → client` localhost latency `min=2ms`, `avg=7.84ms`, `p95=14ms`, `max=17ms` (`250/250` within `1000ms`), manual simulate `50/50` (`max=12ms`).
 - **Replay (`npm run test:replay`)**: **4 passed / 1 failed** (line 292 hardcoded `400ms` wait vs `507ms` Atlas write; ball arrived `8ms` late with zero drops — see Day 4 checklist).
-- **Frontend & M7 Accessibility (`client/`)**:
+- **Frontend, M7 Accessibility & Bonus Voice Ask (`client/`)**:
   - `npm run test:a11y`: **10/10 passed**
+  - `npm run test:speech`: **3/3 passed**
   - `npx tsc --noEmit`: **passed** (`0` errors)
   - `npm run lint`: **passed** (`0` errors/warnings)
   - `npm run build` (Next.js `16.5.3` Turbopack): **passed** (`/`, `/_not-found`, `/matches/demo` prerendered)
   - **Cross-browser & Responsive (headless CDP)**: **Google Chrome PASS**, **Microsoft Edge PASS** — landmarks, polite ARIA live regions, dynamic ball-pill `aria-label`s, `AuthModal` focus/Tab/`Shift+Tab`/`Escape`/focus-restoration, and **0 horizontal overflow across all 6 viewports** (`320×568`, `375×812`, `430×932`, `768×1024`, `1366×768`, `1920×1080`). Firefox not installed.
+  - **Voice-Enabled Ask the Match E2E (headless CDP w/ mock SpeechRecognition/SpeechSynthesis + live backend/Gemini)**: **Google Chrome PASS**, **Microsoft Edge PASS** — unified composer, mic start/stop & listening banner, transcript inserted without auto-submit, manual edit + real Gemini answers (voice+Send & `Enter`), `Shift+Enter` newline, permission-denied error, TTS play/switch-cancel/stop, `320×568` no overflow, and unsupported-browser text fallback. *(Real physical mic capture not tested in headless mode.)*
 
 See [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for detailed architecture notes, payload contracts, Day 3 QA report, known limitations, and full verification logs.
