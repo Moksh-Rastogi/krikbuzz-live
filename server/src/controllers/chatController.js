@@ -5,16 +5,17 @@ const POSITIVE_INT_REGEX = /^\d+$/;
 const postChat = async (req, res, next) => {
   try {
     const { id: matchId } = req.params;
-    const { message } = req.body || {};
+    const { text, message } = req.body || {};
+    const rawMessage = text !== undefined ? text : message;
 
-    if (message === undefined) {
-      return res.status(400).json({ message: "message is required" });
+    if (rawMessage === undefined) {
+      return res.status(400).json({ message: "text is required" });
     }
 
     const result = await sendChatMessage({
       user: req.user,
       matchId,
-      rawMessage: message,
+      rawMessage,
     });
 
     res.set("X-RateLimit-Remaining", String(result.rateLimitRemaining));
