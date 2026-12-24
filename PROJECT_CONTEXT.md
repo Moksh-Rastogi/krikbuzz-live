@@ -10,7 +10,8 @@ Initial full-stack foundation for `krikbuzz-live`, consisting of a Next.js (Type
 krikbuzz-live/
 ├── client/
 │   ├── scripts/
-│   │   └── testBallLabels.mjs
+│   │   ├── testBallLabels.mjs
+│   │   └── testSpeech.mjs
 │   ├── src/
 │   │   ├── app/
 │   │   │   ├── matches/
@@ -38,6 +39,7 @@ krikbuzz-live/
 │   │       ├── matchApi.ts
 │   │       ├── matchSocket.ts
 │   │       ├── replayBuffer.ts
+│   │       ├── speech.ts
 │   │       └── types.ts
 │   ├── eslint.config.mjs
 │   ├── next.config.ts
@@ -128,7 +130,7 @@ krikbuzz-live/
     - `PredictionPanel.tsx`: Fan over-prediction UI with all 5 states — **Open** (bucket selector `0–5`/`6–10`/`11+` + Submit button enabled only when selected), **Submitted** (locked pick + confirmation banner), **Locked** (*"Predictions are closed for this over"*, shows existing pick if any), **Completed** (actual runs, pick, `Correct`/`Adjacent`/`Incorrect` badge, `+10`/`+3`/`+0` pts), and **Not logged in** (login prompt). Automatically derives open/locked status from live `Ball` records (including wide/no-ball starts) and lets users switch between recent/current/next over.
     - `MyPredictionsCard.tsx`: Displays user's real prediction history (`GET /api/matches/:id/predictions/me`) with match name, innings/over, pick, actual runs (`—` when pending), points (`—` when pending), and status badge (`Pending`/`Correct`/`Adjacent`/`Incorrect`), plus unauthenticated, loading, empty, and error/retry states.
     - `FanChatCard.tsx`: Responsive live fan chat UI backed by `GET /api/matches/:id/chat`, `POST /api/matches/:id/chat`, and Socket.IO `chat:message` events on the existing `/ws` connection. Deduplicates by `_id` so sender POST + room broadcast never double-render; includes loading, unauthenticated login prompt, disconnected/reconnecting banner, empty, moderation (`422`), rate-limit (`429`), and error/retry states.
-    - `AskMatchCard.tsx`: Responsive "Ask the Match" Q&A card backed by `POST /api/matches/:id/ask` (`askMatchQuestion` in `services/matchApi.ts`, `AskMatchResponse` in `services/types.ts`). Includes quick-suggestion chips (`How many runs has <teamA> scored?`, `Has <teamB> batted yet?`, `What happened on the last ball?`), `maxLength=300` input, `Ask` button with double-submit guard, loading state, grounded answer display, and error state.
+    - `AskMatchCard.tsx`: Responsive "Ask the Match" Q&A card with a **unified ChatGPT-style text + voice composer** backed by the existing `POST /api/matches/:id/ask` (`askMatchQuestion` in `services/matchApi.ts`, zero backend changes). Single auto-resizing `<textarea>` (`placeholder="Ask anything about this match..."`, `Enter` submits, `Shift+Enter` newline, `maxLength=300`) with **microphone** and **send** icon buttons inside the composer. Uses Web Speech API (`SpeechRecognition`/`webkitSpeechRecognition`) via `services/speech.ts` to populate the same editable `question` state (**never auto-submits**), supports start/stop toggling, pulsing listening indicator, permission/mic/error/unsupported-browser fallbacks, and unmount cleanup. Renders up to 5 recent Q&As with optional manual **Listen / Stop** read-aloud via `window.speechSynthesis` (cancels prior playback when switching responses, cleans up on unmount).
     - `LiveMatchView.tsx`: Orchestrates initial loading skeleton, REST snapshot bootstrap (`GET /api/matches` + `GET /api/matches/:id/balls?since=0`), Socket.IO live sync with replay buffering, manual Disconnect/Reconnect toggle, header Sign In/Sign Out button, error/retry state, indefinite demo cycle reset detection, `<PredictionPanel />`, `<LeaderboardCard />`, `<MyPredictionsCard />`, `<BallFeed />`, `<AskMatchCard />`, and `<FanChatCard />`. Auto-refreshes both predictions and leaderboard when an over completes or match transitions (`ball.isLegal && ball.score.legalBalls % 6 === 0` or `ball.transitioned !== null`).
   - **Routes (`client/src/app/`)**:
     - `page.tsx` and `matches/demo/page.tsx` both render `<LiveMatchView matchId="demo" />`.
@@ -459,7 +461,13 @@ npm run dev
     - **Microsoft Edge (headless CDP)** → **PASS**: same full verification including live Socket.IO pill updates (`["Dot ball, no run", "Four runs", "2 runs scored"]`).
     - **6 Viewports checked (Chrome & Edge)**: `320×568`, `375×812`, `430×932`, `768×1024`, `1366×768`, `1920×1080` → **0 horizontal overflow on all 6 viewports in both browsers**.
     - **Not tested**: Firefox (not installed on this machine) and manual NVDA/JAWS/VoiceOver audio playback.
-  - **Day 4 Readiness**: **M5 & M7 are COMPLETE (available browsers verified); remaining pre-deploy items are `testReplay.js:291` timing flake, public Ask rate limiting, and optional Firefox/screen-reader audio checks.**
+  - **Bonus — Voice-Enabled Ask the Match (2026-12-24)**:
+    - Created `client/src/services/speech.ts` (typed `SpeechRecognition`/`webkitSpeechRecognition` + `SpeechSynthesis` detection, error mapper, `mergeTranscript`) and `client/scripts/testSpeech.mjs` (`npm run test:speech`, **3/3 PASSED**).
+    - Upgraded `client/src/components/AskMatchCard.tsx` with a single unified ChatGPT-style composer (`textarea` + inside mic & send buttons), reusing the existing `runAsk` handler and `POST /api/matches/:id/ask` endpoint (zero backend changes, zero new dependencies).
+    - `npm run test:a11y` → **10/10 PASSED**; `npx tsc --noEmit` → **PASS**; `npm run lint` → **PASS**; `npm run build` → **PASS**.
+    - **Headless Chrome & Microsoft Edge E2E (CDP w/ injected mock SpeechRecognition/SpeechSynthesis + live backend/Gemini)** → **BOTH PASS**: unified composer structure & placeholder, mic start/listening banner, transcription inserted without auto-submit, user edit + mic stop, permission-denied error handling, live Gemini answers via both voice+Send and `Shift+Enter`/Enter, TTS play/switch-cancel/stop, `320×568` zero horizontal overflow, and unsupported-browser graceful fallback.
+    - **Production note**: Web Speech API requires HTTPS (secure context) in production, user microphone permission, and is not supported uniformly across all browsers (notably Firefox desktop); text input remains the universal fallback.
+  - **Day 4 Readiness**: **M1–M7 and Bonus Voice-Enabled Ask the Match are COMPLETE (Chrome & Edge verified); remaining optional items are `testReplay.js:291` timing flake, public Ask rate limiting, and Firefox/manual-mic/screen-reader checks.**
 - **Known Limitations (Chat MVP)**:
   - Rolling 10s chat rate limiter is in-memory per Node process (would use Redis for multi-instance horizontal scaling).
   - Moderation now uses a two-layer pipeline: Layer 1 local fast filter (spam/keywords/leetspeak) + Layer 2 Gemini AI semantic moderation (`AI_MODERATION_TIMEOUT_MS=6000`). If Gemini is unavailable, chat fails safely with HTTP `503` (unchecked messages are never saved or broadcast).

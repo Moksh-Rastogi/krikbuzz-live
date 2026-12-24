@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:a11y": "node scripts/testBallLabels.mjs"
+    "test:a11y": "node scripts/testBallLabels.mjs",
+    "test:speech": "node scripts/testSpeech.mjs"
   },
   "dependencies": {
     "next": "16.5.3",
