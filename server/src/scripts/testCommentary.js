@@ -90,6 +90,7 @@ const run = async () => {
 
   const sockets = [];
   const origApiKey = process.env.GEMINI_API_KEY;
+  const origGroqKey = process.env.GROQ_API_KEY;
   const origTimeout = process.env.AI_COMMENTARY_TIMEOUT_MS;
 
   try {
@@ -123,8 +124,9 @@ const run = async () => {
     assert.strictEqual(passesGroundingCheck("Wide ball down leg.", sampleBall), false);
     record("1. Grounded prompt, sanitizer & hallucination validator", true, "contradictions rejected");
 
-    // 2. Missing API key skips gracefully
+    // 2. Missing API keys (both Gemini & Groq) skips gracefully
     delete process.env.GEMINI_API_KEY;
+    delete process.env.GROQ_API_KEY;
     setCommentaryProviderOverride(null);
     const noKeyRes = await generateCommentaryForBall({
       ball: sampleBall,
@@ -133,7 +135,7 @@ const run = async () => {
     assert.strictEqual(noKeyRes.status, "skipped");
     assert.strictEqual(noKeyRes.reason, "missing_api_key");
     assert.strictEqual(noKeyRes.commentary, null);
-    record("2. Missing GEMINI_API_KEY skips safely", true, "status=skipped, commentary=null");
+    record("2. Missing API keys (Gemini + Groq) skips safely", true, "status=skipped, commentary=null");
 
     // 3. Timeout, quota, exception, invalid & hallucinated provider handling
     process.env.AI_COMMENTARY_TIMEOUT_MS = "120";
@@ -301,6 +303,8 @@ const run = async () => {
     setCommentaryProviderOverride(null);
     if (origApiKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = origApiKey;
+    if (origGroqKey === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = origGroqKey;
     if (origTimeout === undefined) delete process.env.AI_COMMENTARY_TIMEOUT_MS;
     else process.env.AI_COMMENTARY_TIMEOUT_MS = origTimeout;
 

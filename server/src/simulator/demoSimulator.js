@@ -3,6 +3,7 @@ const Ball = require("../models/Ball");
 const { DEMO_MATCH_ID, initDemoMatch } = require("../services/matchService");
 const { calculateInningsScore, formatOvers } = require("../services/scoreboardService");
 const { scoreOverPredictions } = require("../services/predictionService");
+const { cleanupMatchCommentaryJobs } = require("../services/commentaryQueueWorker");
 const { generateDelivery } = require("./ballGenerator");
 
 const DEFAULT_INTERVAL_MS = 2500;
@@ -100,7 +101,10 @@ const getMatchResultText = ({ team1, team2, runs1, runs2, wickets2 }) => {
 };
 
 const resetMatchCycle = async (match) => {
-  await Ball.deleteMany({ matchId: match._id });
+  await Promise.all([
+    Ball.deleteMany({ matchId: match._id }),
+    cleanupMatchCommentaryJobs(match._id),
+  ]);
 
   const teamAShort = match.teams.teamA.shortName;
   const teamBShort = match.teams.teamB.shortName;

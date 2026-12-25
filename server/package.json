@@ -13,8 +13,10 @@
     "test:leaderboard": "node src/scripts/testLeaderboard.js",
     "test:chat": "node src/scripts/testChat.js",
     "test:commentary": "node src/scripts/testCommentary.js",
+    "test:queue": "node src/scripts/testCommentaryQueue.js",
     "test:ask": "node src/scripts/testAskMatch.js",
     "test:gemini": "node src/scripts/testGemini.js",
+    "test:providers": "node src/scripts/testProviders.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

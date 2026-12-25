@@ -120,6 +120,11 @@ const ballSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    commentarySource: {
+      type: String,
+      enum: ["fallback", "pending", "ai"],
+      default: "fallback",
+    },
   },
   {
     timestamps: true,

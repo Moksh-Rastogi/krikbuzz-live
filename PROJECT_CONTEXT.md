@@ -61,6 +61,7 @@ krikbuzz-live/
 │   │   ├── models/
 │   │   │   ├── Ball.js
 │   │   │   ├── Chat.js
+│   │   │   ├── CommentaryJob.js
 │   │   │   ├── Match.js
 │   │   │   ├── Prediction.js
 │   │   │   └── User.js
@@ -77,14 +78,22 @@ krikbuzz-live/
 │   │   │   ├── testAskMatch.js
 │   │   │   ├── testChat.js
 │   │   │   ├── testCommentary.js
+│   │   │   ├── testCommentaryQueue.js
 │   │   │   ├── testGemini.js
 │   │   │   ├── testLeaderboard.js
 │   │   │   ├── testPredictions.js
+│   │   │   ├── testProviders.js
 │   │   │   └── testReplay.js
 │   │   ├── services/
+│   │   │   ├── ai/
+│   │   │   │   ├── providers/
+│   │   │   │   │   ├── geminiProvider.js
+│   │   │   │   │   └── groqProvider.js
+│   │   │   │   └── commentaryProviderRouter.js
 │   │   │   ├── aiCommentaryService.js
 │   │   │   ├── askMatchService.js
 │   │   │   ├── chatService.js
+│   │   │   ├── commentaryQueueWorker.js
 │   │   │   ├── geminiService.js
 │   │   │   ├── matchService.js
 │   │   │   ├── moderationService.js
@@ -476,7 +485,36 @@ npm run dev
       - Added lightweight in-memory per-IP rate limiting to `POST /api/matches/:id/ask` in `server/src/controllers/askController.js` reusing `createRollingRateLimiter` (**10 requests / 60s** configurable via `ASK_RATE_LIMIT_MAX` / `ASK_RATE_LIMIT_WINDOW_MS`, returns `429` + `Retry-After` before calling MongoDB/Gemini, `app.set("trust proxy", 1)` for proxy client IPs; single-instance MVP scope). Added step 6 in `server/src/scripts/testAskMatch.js`.
       - Aligned `AI_COMMENTARY_TIMEOUT_MS=10000` in `server/.env` and `server/.env.example`, and bumped `DEFAULT_TIMEOUT_MS` to `10000` in `server/src/services/aiCommentaryService.js`.
       - **Verification (`2026-12-24`)**: `testCors.js` **3/3**, `test:ws` **8/8** (`50/50` in `74ms`, `type="ball"` valid, `min=1ms avg=3.74ms p95=6ms max=11ms`, manual `max=4ms`), `test:replay` **3× `7/7`**, `test:commentary` **6/6** (sim `222ms` vs `700ms` AI), `test:ask` **6/6** (+ live HTTP `200`), `test:chat` **9/9** (note: transient live Gemini `provider_http_503` on criticism check failed safely with `moderation_unavailable`; threat blocked as `threat`), `test:predictions` **10/10**, `test:leaderboard` **5/5**, `client/` `tsc` / `eslint` / `next build` **PASS**.
-  - **Day 4 Readiness**: **Phase 2 complete — all automated backend/frontend/50-client checks green. Ready for Phase 3 (final demo rehearsal) and Phase 4 (deployment).**
+    - **Day 4, Phase 3 Full Green Verification (2026-12-24, branch `phase2-critical-fixes`, commit `e64f088`)**:
+      - **Backend (`8/8` suites exit `0` + CORS `3/3`)**: `test:predictions` **10/10**, `test:leaderboard` **5/5**, `test:chat` **9/9** (+ live Gemini criticism `allowed=true, safe` / threat `allowed=false, threat`), `test:gemini` **4/4** (live HTTP `200`, `"OK"`, `807ms`), `test:commentary` **6/6** (sim `221ms` vs `700ms` AI), `test:ask` **6/6** (+ live HTTP `200` + `10/60s` per-IP rate limit), `test:replay` **7/7**, `test:ws` **8/8** (`50/50` clients in `126ms`, `250/250` delivered, `type="ball"` & int `seq` valid, `0` missing/dup/out-of-order, `payload=565B`, `broadcast→client` `min=2ms avg=6.06ms p95=9ms max=9ms`, `persist→client` `min=93ms avg=207.06ms p95=418ms max=419ms`, ack RTT `8.26–9.9ms`, replay `[113,114]`, manual simulate `50/50` `max=9ms`), `testCors.js` **3/3**.
+      - **Frontend (`5/5` checks exit `0`)**: `npx tsc --noEmit` **PASS**, `npm run lint` **PASS**, `npm run build` (Next.js `16.5.3` Turbopack) **PASS**, `npm run test:a11y` **10/10**, `npm run test:speech` **3/3**.
+      - **Two-Session Headless Chrome E2E (`e2ePhase3.mjs`, separate Admin + Fan profiles)**:
+        - Live Match dual-session sync (`A:119->120`, `F:119->120`): **PASS**.
+        - Auth & RBAC (UI signup/login independent profiles, fan `403`, admin `201` on `/simulate`): **PASS**.
+        - Disconnect/Reconnect catch-up (`121` → `>=124`, `0` duplicates across `124` rows): **PASS**.
+        - Predictions (`demo` near end `inn=2, ov=19.2`): server returned `409` locked as expected.
+        - Fan Chat blocked abusive message (`422` via local pre-filter, never leaked to Admin): **PASS**.
+        - **Gemini Quota Finding**: After the full backend suite + continuous `2.5s` simulator commentary (`~24` calls/min on the same free-tier key), Gemini returned **`HTTP 429` (`quota_exceeded` → `503`)** during the tail of the E2E run. Both Fan Chat (`503` fail-safe, never allowed unchecked messages) and Ask the Match (`503`) degraded cleanly while live scoreboard/WebSocket updates stayed unaffected. *(Phase 4 demo recommendation: use a higher-quota Gemini key or gate/throttle background AI commentary during idle demo periods.)*
+        - Real physical microphone capture & speaker audio: **NOT TESTED** in headless mode (mocked Web Speech E2E passed previously in Chrome & Edge).
+  - **Gemini + Groq Fallback & Durable MongoDB Commentary Queue (Phases A–C, 2026-12-25)**:
+    - **Provider Layer (`server/src/services/ai/`)**:
+      - `providers/geminiProvider.js` wraps existing `geminiService.js` (`@google/genai`, `gemini-3.5-flash-lite`) without changing Ask the Match or Chat Moderation.
+      - `providers/groqProvider.js` uses zero-dependency native `fetch` to Groq's OpenAI-compatible endpoint (`GROQ_API_KEY`, `GROQ_MODEL=openai/gpt-oss-20b` default — live verified HTTP `200`, `576ms`; `llama-3.1-8b-instant` was retired/`404` on the user's account), parses `Retry-After`, redacts `GROQ_API_KEY`/`gsk_*`.
+      - `commentaryProviderRouter.js` routes commentary exclusively (`COMMENTARY_PROVIDERS=gemini,groq`), falls back on `429`/`503`/5xx/timeout/network/`missing_api_key`/`invalid_api_key`, enforces per-provider circuit breakers & exponential cooldowns (`30s→60s→120s→300s` quota, `15s→30s→60s` transient), and exposes `retryAfterMs` when all providers fail.
+    - **Durable Queue (`server/src/models/CommentaryJob.js` + `server/src/services/commentaryQueueWorker.js`)**:
+      - Every persisted ball enqueues one durable job (unique index `uniq_commentary_ball_id` on `ballId`) with frozen single-ball `ballSnapshot` + pre-swap teams — never drops on API failure or restart.
+      - Atomic `claimNextJob` reclaims expired `processing` leases (`lockedUntil: 30s`) after crashes/restarts; rolling `COMMENTARY_MAX_RPM` (`12` default) paces calls; exponential backoff (`2s→5s→15s→45s→120s`, max `5m`) respects `Retry-After`; exhausted jobs remain recoverable as `status: "failed"` (`requeueFailedJobs()`).
+      - Atomic `commitAndBroadcastCommentary` updates `Ball` strictly by **`_id`** with `commentarySource: { $ne: "ai" }` and emits `ball:commentary` **only when `modifiedCount === 1`** (eliminates duplicate broadcasts & cross-cycle overwrites on `demo` resets).
+      - `demoSimulator.js` cleans up stale `CommentaryJob` rows in `resetMatchCycle`; `broadcastBall` timing/payload unchanged. Ask the Match & Chat Moderation remain completely independent of `CommentaryJob`.
+    - **Environment Variables (`server/.env.example`)**: `GEMINI_API_KEY`, `GEMINI_MODEL`, `GROQ_API_KEY`, `GROQ_MODEL=openai/gpt-oss-20b`, `COMMENTARY_PROVIDERS=gemini,groq`, `COMMENTARY_MAX_RPM=12`, `AI_COMMENTARY_TIMEOUT_MS=10000`, `AI_MODERATION_TIMEOUT_MS=6000`.
+    - **Phase C Regression & Stress Verification (2026-12-25, branch `phase2-critical-fixes`)**:
+      - Backend **9/9 suites exit `0`**: `test:providers` **8/8**, `test:queue` **9/9**, `test:commentary` **6/6** (sim `216ms` vs `700ms` AI), `test:ws` **8/8** (`50/50` clients in `73ms`, `250/250` delivered, `type="ball"` valid, `min=1ms avg=3.21ms p95=5ms max=6ms`, manual `max=6ms`), `test:predictions` **10/10**, `test:leaderboard` **5/5**, `test:chat` **9/9** (+ live Gemini criticism `safe` / threat `threat`), `test:ask` **6/6** (+ live HTTP `200`), `test:replay` **7/7**.
+      - Frontend **5/5 checks exit `0`**: `tsc --noEmit` **PASS**, `eslint` **PASS**, `next build` **PASS**, `test:a11y` **10/10**, `test:speech` **3/3**.
+      - Queue stress test (`testQueueStress.js`, mocked providers): 12 balls (`24/min` arrival vs `12` RPM pace → `+12 jobs/min` net backlog growth), 2-provider outage kept all 12 recoverable (`0` premature broadcasts), restored providers drained `12/12` (`gemini: 6`, `groq: 6`, `pending: 0`, `uniqueBroadcasts: 12`, `avgSimulatedGenMs: 37.5`), Ask & Moderation verified isolated (`0` jobs added).
+    - **Remaining Limitations**:
+      - Free-tier quotas (Gemini ~`15 RPM / 500 RPD`, Groq ~`10–30 RPM / 100–1,000 RPD, 8k TPM / 200k TPD`) cannot sustain continuous 24/7 `24 balls/min` commentary forever — backlog will accumulate at `+12 jobs/min` under sustained `24/min` arrival unless paced by a higher-quota/paid tier or idle-match pause.
+      - In-memory router cooldowns, worker RPM window, and rate limiters are single-instance MVP stores (Redis needed for multi-instance horizontal scaling).
+  - **Day 4 Readiness**: **All 9 backend suites, stress test, and 5 frontend checks are 100% GREEN. Ready for commit/push & Phase 4 Deployment upon approval.**
 - **Known Limitations (Chat MVP)**:
   - Rolling 10s chat rate limiter is in-memory per Node process (would use Redis for multi-instance horizontal scaling).
   - Moderation now uses a two-layer pipeline: Layer 1 local fast filter (spam/keywords/leetspeak) + Layer 2 Gemini AI semantic moderation (`AI_MODERATION_TIMEOUT_MS=6000`). If Gemini is unavailable, chat fails safely with HTTP `503` (unchecked messages are never saved or broadcast).

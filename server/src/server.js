@@ -11,8 +11,12 @@ const { scorePendingCompletedOvers } = require("./services/predictionService");
 const { setChatBroadcastHandler } = require("./services/chatService");
 const {
   setCommentaryBroadcastHandler,
-  handlePostBallCommentary,
 } = require("./services/aiCommentaryService");
+const {
+  enqueueCommentaryJob,
+  startCommentaryWorker,
+  stopCommentaryWorker,
+} = require("./services/commentaryQueueWorker");
 const {
   startDemoSimulator,
   stopDemoSimulator,
@@ -35,7 +39,7 @@ const startServer = async () => {
   setBallBroadcastHandler(broadcastBall);
   setChatBroadcastHandler(broadcastChatMessage);
   setCommentaryBroadcastHandler(broadcastCommentary);
-  setCommentaryHandler(handlePostBallCommentary);
+  setCommentaryHandler(enqueueCommentaryJob);
 
   const connected = await connectDB();
 
@@ -57,6 +61,12 @@ const startServer = async () => {
       if (simResult.started) {
         console.log(`Demo simulator started (interval: ${simResult.status.intervalMs}ms)`);
       }
+      const workerResult = startCommentaryWorker();
+      if (workerResult.started) {
+        console.log(
+          `Commentary queue worker started (poll: ${workerResult.status.pollIntervalMs}ms, maxRpm: ${workerResult.status.maxRpm})`
+        );
+      }
     } catch (error) {
       console.error(`Failed to initialize demo match: ${error.message}`);
     }
@@ -73,6 +83,7 @@ const startServer = async () => {
 
   const shutdown = async () => {
     stopDemoSimulator();
+    stopCommentaryWorker();
     await closeSocketServer();
     server.close(() => process.exit(0));
   };
