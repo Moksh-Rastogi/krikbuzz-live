@@ -2,6 +2,24 @@
 
 Full-stack live cricket scoring, ball-by-ball replay, fan predictions, leaderboard, moderated fan chat, and Gemini-powered AI commentary & Q&A platform built with **Next.js 16 (TypeScript)**, **Node.js / Express 5 / MongoDB (Mongoose 9)**, **Socket.IO**, and **`@google/genai`**.
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, MongoDB data model, core execution flows, and engineering trade-offs.
+
+---
+
+## Feature Status
+
+| Requirement | Feature | Status | Notes |
+| --- | --- | --- | --- |
+| **M1** | Auth & Roles (`fan` / `admin`) | **Complete** | bcrypt password hashing, Bearer JWT, server-side RBAC, public signup forces `fan`, `seed:admin` script |
+| **M2** | Live Feed & Data Model | **Complete** | `Match` & `Ball` models, `uniq_match_innings_seq`, scoreboard derived from persisted `Ball` records (legal balls only) |
+| **M3** | Realtime Engine & Replay | **Complete** | Socket.IO `/ws`, `match:<id>` rooms, `type: "ball"` + increasing `seq`, persist-before-broadcast, `50/50` clients `<1s` locally, sequence replay + live buffering |
+| **M4** | Predictions & Leaderboard | **Complete** | Buckets `0-5`, `6-10`, `11+`, unique index, server-side lock on over start, `10/3/0` scoring, idempotent recovery, live leaderboard |
+| **M5** | Moderated Fan Chat | **Complete** | Realtime `chat:message`, rolling `5/10s` limit (`429`), local + Gemini AI semantic moderation (`422` blocked, fail-closed `503`), `{ text }` & `{ message }` |
+| **M6** | AI Commentary & Ask the Match | **Complete** | Durable `CommentaryJob` queue, Gemini primary + Groq fallback (`openai/gpt-oss-20b`), non-blocking `ball:commentary`, grounded `POST /api/matches/:id/ask` (`10/60s` IP limit) |
+| **M7** | Product Quality & Accessibility | **Complete** | Responsive across `320px`–`1920px`, loading/empty/error states, `AuthModal` focus trap + Escape, ARIA live regions & dynamic ball-pill labels (`10/10` + Chrome/Edge PASS) |
+| **Bonus** | Voice-Enabled Ask the Match | **Complete** | Unified composer w/ Web Speech API STT (editable, never auto-submits) + manual TTS Listen/Stop (`3/3` + Chrome/Edge E2E PASS w/ mocked speech) |
+| **Ops** | Production Deployment (Live HTTPS URL) | **Pending** | Render + Vercel config ready (`server.js`/`db.js` fail-fast, multi-origin CORS, `.env.example`); live incognito & WAN 50-client check pending deploy |
+
 ---
 
 ## Progress Summary
@@ -92,7 +110,8 @@ Full-stack live cricket scoring, ball-by-ball replay, fan predictions, leaderboa
   - Verified in **Google Chrome** and **Microsoft Edge** (headless CDP) across all 6 viewports (`320×568` through `1920×1080`) with **0 horizontal overflow**.
 
 ### Remaining / Day 4 Pre-Deploy Checklist
-- Deploy backend (Render/Railway) and frontend (Vercel HTTPS), configure env vars, and run the 50-client test against the live public URL.
+- Deploy backend (**Render**) and frontend (**Vercel** HTTPS), configure env vars, verify the live URL in an **incognito window**, and run the 50-client test against the live public URL.
+- Ensure the latest branch (`phase2-critical-fixes`) is merged into `main` so the default branch reflects all completed work.
 - Optional: test on **Firefox** (not installed in current environment), real physical microphone capture, and manual NVDA/JAWS/VoiceOver screen-reader audio playback.
 - Optional: add Groq fallback to **Ask the Match** and **Fan Chat moderation**, admin simulation control panel in `client/`, and Redis adapter/rate-limiter/circuit-breaker for multi-instance scaling.
 - Note: on free tiers, continuous `24 balls/min` simulation outpaces `COMMENTARY_MAX_RPM=12` (backlog grows predictably without dropping jobs until quota/tier headroom increases or demo pauses when idle).
@@ -203,6 +222,7 @@ krikbuzz-live/
 │   ├── .env.example         # template (no secrets)
 │   ├── .gitignore
 │   └── package.json
+├── ARCHITECTURE.md          # System diagram, data model, flows & trade-offs
 ├── PROJECT_CONTEXT.md       # Detailed architecture, QA & verification log
 └── README.md
 ```
@@ -228,7 +248,6 @@ ADMIN_NAME=Admin
 ADMIN_EMAIL=admin@example.com
 ADMIN_PASSWORD=your_strong_admin_password
 
-# Google Gemini AI (backend-only — never expose to client/)
 # Google Gemini AI (primary provider — backend-only, never expose to client/)
 GEMINI_API_KEY=your_gemini_api_key
 GEMINI_MODEL=gemini-3.5-flash-lite
@@ -244,7 +263,17 @@ COMMENTARY_PROVIDERS=gemini,groq
 COMMENTARY_MAX_RPM=12
 ```
 
-*(See [server/.env.example](server/.env.example). Optional env overrides: `SIMULATOR_INTERVAL_MS` capped at `3000`ms, `AI_TIMEOUT_MS`, `AI_ASK_TIMEOUT_MS`, `ASK_RATE_LIMIT_MAX`, `ASK_RATE_LIMIT_WINDOW_MS`, and comma-separated `CHAT_BLOCKED_TERMS`. `CLIENT_URL` supports comma-separated origins for both Express REST and Socket.IO. Frontend defaults to `http://localhost:5000`; override via `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` in `client/.env.local` if needed.)*
+*(See [server/.env.example](server/.env.example) and [client/.env.example](client/.env.example). Optional env overrides: `SIMULATOR_INTERVAL_MS` capped at `3000`ms, `AI_TIMEOUT_MS`, `AI_ASK_TIMEOUT_MS`, `ASK_RATE_LIMIT_MAX`, `ASK_RATE_LIMIT_WINDOW_MS`, and comma-separated `CHAT_BLOCKED_TERMS`. `CLIENT_URL` supports comma-separated origins for both Express REST and Socket.IO.)*
+
+**Frontend (`client/.env.local` for local overrides, or Vercel project env vars in production):**
+
+```env
+# Base URL of the Express backend (no trailing slash, no /api suffix)
+NEXT_PUBLIC_API_URL=http://localhost:5000
+
+# Optional: Socket.IO backend origin (no /ws suffix; defaults to NEXT_PUBLIC_API_URL)
+NEXT_PUBLIC_WS_URL=http://localhost:5000
+```
 
 ### 2. Run the Backend (`server/`)
 
@@ -256,7 +285,7 @@ npm run dev          # development (nodemon src/server.js)
 # or: npm start      # production (node src/server.js)
 ```
 
-Server listens on `http://localhost:5000` with Socket.IO at path `/ws`. On startup it connects to MongoDB, ensures the `demo` match exists, recovers any pending completed over predictions, and starts the live demo simulator.
+Server binds `0.0.0.0:5000` with Socket.IO at path `/ws`. On startup it requires `MONGO_URI` and connects to MongoDB (failing fast with exit code `1` if missing or unreachable), ensures the `demo` match exists, recovers any pending completed over predictions, starts the live demo simulator, and starts the durable commentary queue worker.
 
 ### 3. Run the Frontend (`client/`)
 
@@ -267,6 +296,14 @@ npm run dev
 ```
 
 Open `http://localhost:3000` or `http://localhost:3000/matches/demo`.
+
+### Test Logins & Role Setup
+
+No credentials or passwords are hardcoded or committed to this repository:
+
+- **Fan account (self-service):** Use the **Sign In / Sign Up** modal on the live match page (or `POST /api/auth/signup` with `{ "name", "email", "password" }`). Public signup always assigns `role: "fan"`, even if `"role": "admin"` is sent in the request body.
+- **Admin account (for `POST /api/matches/:id/simulate`):** Configure `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` in `server/.env` (or your host's environment) and run `npm run seed:admin` inside `server/`. The script is idempotent and never exposes public admin registration.
+- **Local / evaluator testing:** Log in with any seeded admin credentials or register a fresh fan account via `POST /api/auth/signup` — for live grading, provide reviewer credentials privately or via submission notes rather than committing secrets to Git.
 
 ---
 
@@ -355,3 +392,27 @@ npm run build
   - **Voice-Enabled Ask the Match E2E (headless CDP w/ mock SpeechRecognition/SpeechSynthesis + live backend/Gemini)**: **Google Chrome PASS**, **Microsoft Edge PASS** — unified composer, mic start/stop & listening banner, transcript inserted without auto-submit, manual edit + real Gemini answers (voice+Send & `Enter`), `Shift+Enter` newline, permission-denied error, TTS play/switch-cancel/stop, `320×568` no overflow, and unsupported-browser text fallback. *(Real physical mic capture not tested in headless mode.)*
 
 See [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for detailed architecture notes, payload contracts, Day 3 QA report, known limitations, and full verification logs.
+
+---
+
+## AI Usage Log
+
+### Runtime AI Features in the Application
+
+| Feature | Provider & Model | Guardrails & Failure Behavior |
+| --- | --- | --- |
+| **Ball-by-Ball Commentary** | Primary: Google Gemini (`gemini-3.5-flash-lite` via `@google/genai`) · Fallback: Groq (`openai/gpt-oss-20b`, OpenAI-compatible HTTP) | Durable `CommentaryJob` MongoDB queue, single-ball frozen snapshot, contradiction validator, non-blocking async emission after ball broadcast, circuit breakers + `Retry-After` cooldowns, committed once by `Ball._id` |
+| **Fan Chat Moderation** | Layer 1: local spam/keyword/leetspeak filter · Layer 2: Google Gemini (`gemini-3.5-flash-lite`) structured JSON output | Runs before saving or broadcasting; `422` for blocked content; fail-closed `503` on provider timeout, quota exhaustion, or malformed JSON |
+| **Ask the Match Q&A** | Google Gemini (`gemini-3.5-flash-lite`) | Facts computed from MongoDB `Ball`/`Match` records first; refuses empty/unknown/unsupported questions without calling Gemini; `10/60s` per-IP rate limit (`429`) |
+| **Voice Ask (Bonus)** | Browser Web Speech API (`SpeechRecognition` / `SpeechSynthesis`) | Client-side only; transcript populates editable input and never auto-submits; graceful text fallback when unsupported |
+
+### AI-Assisted Development Log
+
+AI coding assistance (Antigravity) was used iteratively across Days 1–4 for scaffolding, implementation reviews, debugging, test authoring, and documentation, with all claims verified against real test runs in this repository:
+
+- **Day 1 (2026-12-23):** Project scaffold, Express/Mongoose setup, Auth/RBAC (`User`, bcrypt, JWT, `seed:admin`), `Match`/`Ball` models + compound unique index, continuous demo simulator, FIFO mutex fixing `409` on concurrent manual simulation, REST APIs.
+- **Day 2 (2026-12-23):** Socket.IO `/ws` realtime engine, persist-before-broadcast, `50`-client load & latency harness, sequence-based reconnect replay buffering, mobile-first Next.js live scoreboard & ball feed.
+- **Day 3 (2026-12-24):** Over predictions & locking/scoring (`10/3/0`), leaderboard rankings & tie handling, rate-limited Fan Chat + two-layer Gemini AI moderation (`422`/`503`), `@google/genai` wrapper, async commentary, Ask the Match dynamic-team & previous-over bugfixes, M7 accessibility & headless Chrome/Edge verification, Bonus Voice Ask the Match.
+- **Day 4 (2026-12-25):** Phase 1 audit, Phase 2 fixes (`type: "ball"` WS payload, shared multi-origin CORS helper, deterministic replay test sync, Ask `10/60s` per-IP rate limiter, `AI_COMMENTARY_TIMEOUT_MS=10000`), Gemini + Groq fallback provider router, durable `CommentaryJob` queue & stress testing, Render fail-fast MongoDB startup (`db.js` / `server.js`), `ARCHITECTURE.md`, and `client/.env.example`.
+
+*All runtime secrets (`MONGO_URI`, `JWT_SECRET`, `ADMIN_PASSWORD`, `GEMINI_API_KEY`, `GROQ_API_KEY`) stay strictly in gitignored `server/.env` / hosting env vars and are verified absent from Git history.*
