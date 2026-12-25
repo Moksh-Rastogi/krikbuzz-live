@@ -68,13 +68,14 @@ Full-stack live cricket scoring, ball-by-ball replay, fan predictions, leaderboa
   - Installed `@google/genai` (`^3.12.0`) in `server/`.
   - Reusable wrapper [server/src/services/geminiService.js](server/src/services/geminiService.js) lazily initializes `GoogleGenAI` from `GEMINI_API_KEY` and `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), redacts secrets from errors, and maps missing/invalid keys (`503`), HTTP `429`/quota (`503`), model-not-found (`502`), timeouts (`504`), network errors (`502`), and empty/invalid responses (`502`).
   - Verified standalone with `npm run test:gemini` before feature integration. All API keys remain strictly backend-only (`server/.env` gitignored; `0` client references).
-- **AI-Generated Live Commentary**:
-  - [server/src/services/aiCommentaryService.js](server/src/services/aiCommentaryService.js) generates short single-line commentary strictly from stored `Ball` facts via `geminiService.generateText` with a grounding validator rejecting hallucinations (e.g., `"six"`/`"four"`/`"wicket"`/`"wide"` when false).
-  - Triggered asynchronously (`setImmediate`, fire-and-forget) **strictly after** MongoDB persistence and live `"ball"` broadcast — AI latency or outages never block the simulator or scoreboard.
-  - Emits separate `ball:commentary` Socket.IO event matching `(innings, seq)` and softly updates `Ball.commentary`.
-  - Preserves pre-transition `battingTeam`/`bowlingTeam` on the 10th wicket.
+- **AI-Generated Live Commentary (Gemini + Groq Fallback + Durable Queue)**:
+  - **Provider layer** (`server/src/services/ai/`): Gemini primary (`@google/genai`, `gemini-3.5-flash-lite`) with automatic **Groq fallback** (`openai/gpt-oss-20b`, zero-dep OpenAI-compatible `fetch`) on `429`/`503`/timeout/network/invalid-key errors, configured via `COMMENTARY_PROVIDERS=gemini,groq` with per-provider circuit breakers and exponential cooldowns (`Retry-After` respected).
+  - **Durable MongoDB queue** (`CommentaryJob` model + [commentaryQueueWorker.js](server/src/services/commentaryQueueWorker.js)): every persisted ball enqueues one durable job (unique index `uniq_commentary_ball_id` on `ballId`) with a frozen single-ball snapshot. Never drops jobs on API errors or restarts — atomic `findOneAndUpdate` claiming recovers expired `processing` leases (`30s`), paces calls via `COMMENTARY_MAX_RPM` (`12` default), retries with exponential backoff, and keeps exhausted jobs recoverable as `status: "failed"` (`requeueFailedJobs()`).
+  - **Exactly-once & non-blocking**: updates `Ball` strictly by `_id` (`commentarySource: { $ne: "ai" }`) and emits `ball:commentary` only when `modifiedCount === 1` — eliminates duplicate broadcasts and cross-cycle overwrites on `demo` resets. `broadcastBall` (`type: "ball"`) fires immediately before enqueueing.
+  - Strictly grounded single-ball facts + hallucination validator; preserves pre-transition teams on the 10th wicket.
 - **Ask the Match AI Q&A (`POST /api/matches/:id/ask`)**:
   - [server/src/services/askMatchService.js](server/src/services/askMatchService.js) validates & sanitizes `question` (`1..300` chars), retrieves authoritative MongoDB match/ball statistics first, and instructs Gemini to answer strictly from supplied facts.
+  - Protected by lightweight in-memory per-IP rate limiting (**10 requests / 60s**, `429` + `Retry-After`, configurable via `ASK_RATE_LIMIT_MAX` / `ASK_RATE_LIMIT_WINDOW_MS`, `trust proxy` enabled) executed strictly before calling MongoDB/Gemini.
   - Dynamic team-name resolution from `match.teams.teamA`/`teamB` plus generic references (`the batting team`, `the bowling team`, `batting side`, `bowling side`, `the team`, etc.) — no hardcoded team names.
   - Parses explicit (`"over N"`, `"Nth over"`) and relative (`"last completed over"`, `"previous over"`, `"last over"`) overs using authoritative `Ball`-derived `legalBalls`, fetches full persisted deliveries for that over (never truncated by `recentDeliveries` limit 6), handles innings transitions (`fromPreviousInnings: true`), and refuses empty matches, unbowled overs, first-over relative queries, unknown teams, and unsupported categories (bowler stats, individual batter scores, venue, weather, toss, umpires, history) **without calling Gemini**.
   - Responsive `AskMatchCard` with quick-suggestion chips, double-submit guard, recent Q&A history (up to 5), and loading/answer/error states.
@@ -91,11 +92,10 @@ Full-stack live cricket scoring, ball-by-ball replay, fan predictions, leaderboa
   - Verified in **Google Chrome** and **Microsoft Edge** (headless CDP) across all 6 viewports (`320×568` through `1920×1080`) with **0 horizontal overflow**.
 
 ### Remaining / Day 4 Pre-Deploy Checklist
-- Fix timing flake in [server/src/scripts/testReplay.js](server/src/scripts/testReplay.js) line 291 (`await` `simulateNextDelivery` instead of fixed `400ms` wait).
-- Add per-IP/per-user rate limiting to public `POST /api/matches/:id/ask` before public deployment.
-- Optional QA checks: test on **Firefox** (not installed in current environment) and manual NVDA/JAWS/VoiceOver screen-reader audio playback.
-- Optional UX polish: clear `predictions`/`chatMessages` on logout/user switch, set initial loading flags on login, refetch chat history on socket reconnect, reset `selectedTargetOver` on innings transition, and add per-ball dedup set in `aiCommentaryService.js`.
-- Optional: Admin simulation control panel in `client/` and Redis adapter/rate-limiter for multi-instance scaling.
+- Deploy backend (Render/Railway) and frontend (Vercel HTTPS), configure env vars, and run the 50-client test against the live public URL.
+- Optional: test on **Firefox** (not installed in current environment), real physical microphone capture, and manual NVDA/JAWS/VoiceOver screen-reader audio playback.
+- Optional: add Groq fallback to **Ask the Match** and **Fan Chat moderation**, admin simulation control panel in `client/`, and Redis adapter/rate-limiter/circuit-breaker for multi-instance scaling.
+- Note: on free tiers, continuous `24 balls/min` simulation outpaces `COMMENTARY_MAX_RPM=12` (backlog grows predictably without dropping jobs until quota/tier headroom increases or demo pauses when idle).
 
 ---
 
@@ -153,6 +153,7 @@ krikbuzz-live/
 │   │   ├── models/
 │   │   │   ├── Ball.js
 │   │   │   ├── Chat.js
+│   │   │   ├── CommentaryJob.js
 │   │   │   ├── Match.js
 │   │   │   ├── Prediction.js
 │   │   │   └── User.js
@@ -169,14 +170,22 @@ krikbuzz-live/
 │   │   │   ├── testAskMatch.js
 │   │   │   ├── testChat.js
 │   │   │   ├── testCommentary.js
+│   │   │   ├── testCommentaryQueue.js
 │   │   │   ├── testGemini.js
 │   │   │   ├── testLeaderboard.js
 │   │   │   ├── testPredictions.js
+│   │   │   ├── testProviders.js
 │   │   │   └── testReplay.js
 │   │   ├── services/
+│   │   │   ├── ai/
+│   │   │   │   ├── providers/
+│   │   │   │   │   ├── geminiProvider.js
+│   │   │   │   │   └── groqProvider.js
+│   │   │   │   └── commentaryProviderRouter.js
 │   │   │   ├── aiCommentaryService.js
 │   │   │   ├── askMatchService.js
 │   │   │   ├── chatService.js
+│   │   │   ├── commentaryQueueWorker.js
 │   │   │   ├── geminiService.js
 │   │   │   ├── matchService.js
 │   │   │   ├── moderationService.js
@@ -186,7 +195,8 @@ krikbuzz-live/
 │   │   │   ├── ballGenerator.js
 │   │   │   └── demoSimulator.js
 │   │   ├── utils/
-│   │   │   └── chatRateLimiter.js
+│   │   │   ├── chatRateLimiter.js
+│   │   │   └── cors.js
 │   │   ├── app.js
 │   │   └── server.js
 │   ├── .env                 # gitignored (create locally)
@@ -219,13 +229,22 @@ ADMIN_EMAIL=admin@example.com
 ADMIN_PASSWORD=your_strong_admin_password
 
 # Google Gemini AI (backend-only — never expose to client/)
+# Google Gemini AI (primary provider — backend-only, never expose to client/)
 GEMINI_API_KEY=your_gemini_api_key
 GEMINI_MODEL=gemini-3.5-flash-lite
-AI_COMMENTARY_TIMEOUT_MS=8000
+AI_COMMENTARY_TIMEOUT_MS=10000
 AI_MODERATION_TIMEOUT_MS=6000
+
+# Groq AI (fallback provider for commentary — OpenAI-compatible, backend-only)
+GROQ_API_KEY=your_groq_api_key
+GROQ_MODEL=openai/gpt-oss-20b
+
+# Commentary Provider Routing & Rate Control
+COMMENTARY_PROVIDERS=gemini,groq
+COMMENTARY_MAX_RPM=12
 ```
 
-*(See [server/.env.example](server/.env.example). Optional env overrides: `SIMULATOR_INTERVAL_MS` capped at `3000`ms, `AI_TIMEOUT_MS`, `AI_ASK_TIMEOUT_MS`, and comma-separated `CHAT_BLOCKED_TERMS`. Frontend defaults to `http://localhost:5000`; override via `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` in `client/.env.local` if needed.)*
+*(See [server/.env.example](server/.env.example). Optional env overrides: `SIMULATOR_INTERVAL_MS` capped at `3000`ms, `AI_TIMEOUT_MS`, `AI_ASK_TIMEOUT_MS`, `ASK_RATE_LIMIT_MAX`, `ASK_RATE_LIMIT_WINDOW_MS`, and comma-separated `CHAT_BLOCKED_TERMS`. `CLIENT_URL` supports comma-separated origins for both Express REST and Socket.IO. Frontend defaults to `http://localhost:5000`; override via `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` in `client/.env.local` if needed.)*
 
 ### 2. Run the Backend (`server/`)
 
@@ -268,14 +287,14 @@ Open `http://localhost:3000` or `http://localhost:3000/matches/demo`.
 | `GET` | `/api/matches/:id/leaderboard` | Public | Ranked totals from scored predictions (`rank`, `username`, `totalPoints`, `correctPredictions`, `scoredPredictions`) |
 | `GET` | `/api/matches/:id/chat?limit=:n` | Bearer JWT | Chronological chat history (`limit` 1–100, default `50`) |
 | `POST` | `/api/matches/:id/chat` | Bearer JWT | Body `{ text }` (or `{ message }`); sanitizes, rate-limits (`429`), runs local + Gemini AI moderation (`422` blocked / `503` unavailable), saves & broadcasts (`201`) |
-| `POST` | `/api/matches/:id/ask` | Public | Grounded Q&A from MongoDB facts + Gemini (`{ question }` → `{ answer }`) |
+| `POST` | `/api/matches/:id/ask` | Public (10/60s IP limit) | Grounded Q&A from MongoDB facts + Gemini (`{ question }` → `{ answer }`; `429` + `Retry-After`) |
 
 ### Socket.IO Events (`path: "/ws"`)
 
 - **Connect query params**: `matchId` (required, e.g. `demo`), `since` (optional non-negative integer), `innings` (optional `1`/`2`).
 - **Room**: `match:<matchId>` (e.g., `match:demo`).
 - **Server → Client**:
-  - `ball` — live delivery + updated scoreboard snapshot + timestamps (`generatedAt`, `persistedAt`, `broadcastAt`).
+  - `ball` — live delivery (`type: "ball"`) + updated scoreboard snapshot + timestamps (`generatedAt`, `persistedAt`, `broadcastAt`).
   - `ball:replay` — missed deliveries when `since` is supplied (`{ matchId, since, innings, balls, count, lastSeq, replayComplete: true }`).
   - `ball:replay:complete` — explicit replay-complete signal.
   - `ball:replay:error` — emitted if a replay DB query fails.
@@ -291,14 +310,16 @@ Open `http://localhost:3000` or `http://localhost:3000/matches/demo`.
 ```bash
 # Backend
 cd server
+npm run test:providers     # Gemini/Groq adapters, 429/503 fallback & cooldown circuit breaker
+npm run test:queue         # CommentaryJob unique index, retries, lease recovery, single-commit broadcast
 npm run test:predictions   # unique index, locking, wides/no-balls, scoring matrix, idempotency
 npm run test:leaderboard   # ranking, tie handling, privacy, pending exclusion
 npm run test:chat          # auth, {text}/{message}, 5/10s limit, local+Gemini AI moderation (422/503), isolation
 npm run test:gemini        # @google/genai config, redaction, error classification, live check
 npm run test:commentary    # grounding validator, non-blocking async AI, outage safety
-npm run test:ask           # validation, refusals, MongoDB facts, live Gemini check
+npm run test:ask           # validation, refusals, MongoDB facts, 10/60s per-IP limit, live Gemini check
 npm run test:replay        # sequence replay, race buffering & cricket scoring validation
-npm run test:ws            # 50 simultaneous Socket.IO clients load & latency test
+npm run test:ws            # 50 simultaneous Socket.IO clients load, latency & type="ball" contract test
 
 # Frontend
 cd ../client
@@ -311,15 +332,19 @@ npm run build
 
 *(Stop any running server on port `5000` before running `npm run test:ws` so two simulators do not write to `demo` simultaneously.)*
 
-### Latest Verified Results (against live MongoDB Atlas & Gemini)
+### Latest Verified Results (against live MongoDB Atlas, Gemini & Groq)
+- **AI Providers (`npm run test:providers`)**: **8/8 passed** (live Groq `openai/gpt-oss-20b` verified HTTP `200`, `576ms`; cooldowns & fallback verified).
+- **Durable Commentary Queue (`npm run test:queue`)**: **9/9 passed** (unique `uniq_commentary_ball_id` index, dedup, `429`/`503` Groq fallback, backoff + `Retry-After`, stale-lease recovery, single-commit broadcast, `demo` reset `ballId` guard).
+- **Queue Backlog & Recovery Stress (`testQueueStress.js`)**: **passed** (`12/12` drained after outage, `gemini: 6 / groq: 6`, `0` duplicates, Ask & Moderation isolated).
 - **Predictions (`npm run test:predictions`)**: **10/10 passed** (unique index `uniq_user_match_innings_over` confirmed in Atlas).
 - **Leaderboard (`npm run test:leaderboard`)**: **5/5 passed** (competition ties `1, 1, 3, 4`, pending excluded, 0-point scored user included, no email/password leaked).
 - **Fan Chat + Gemini AI Moderation (`npm run test:chat`)**: **9/9 passed** (local pre-filter skips Gemini on obvious abuse; structured JSON validation; 5/5 abuse categories blocked `422` with `DB=0`/`emits=0`; 5/5 AI failure scenarios fail safely `503`; `{ text }` & `{ message }` contracts; 5/10s rolling limit `429`; room isolation; live Gemini check: cricket criticism → `allowed=true, source=ai`, keyword-free threat → `allowed=false, category=threat, source=ai`).
-- **Gemini SDK (`npm run test:gemini`)**: **4/4 passed** (live `gemini-3.5-flash-lite` HTTP `200`, invalid key `503` redacted, missing key `503`).
-- **AI Commentary (`npm run test:commentary`)**: **6/6 passed** (non-blocking simulator returned in `629ms` while slow AI took `700ms`); live `generateCommentaryForBall` with `AI_COMMENTARY_TIMEOUT_MS=8000` returned `status: "ok"` in `1131ms`.
-- **Ask the Match (`npm run test:ask` + targeted bugfix suite)**: **5/5 passed** + **8/8 bugfix checks passed** + live Gemini HTTP `200` on generic batting team (`22` runs), last completed over (`12` runs w/ wide+no-ball after >6 recent deliveries), non-IND/AUS team (`Alpha`, `6` runs), and innings transition fallback.
-- **50-Client Socket.IO Load & Latency (`npm run test:ws`)**: **8/8 passed** — `50/50` clients connected in `199ms`, `250/250` deliveries received (`0` missing/duplicates/out-of-order), `broadcast → client` localhost latency `min=2ms`, `avg=7.84ms`, `p95=14ms`, `max=17ms` (`250/250` within `1000ms`), manual simulate `50/50` (`max=12ms`).
-- **Replay (`npm run test:replay`)**: **4 passed / 1 failed** (line 292 hardcoded `400ms` wait vs `507ms` Atlas write; ball arrived `8ms` late with zero drops — see Day 4 checklist).
+- **Gemini SDK (`npm run test:gemini`)**: **4/4 passed** (live `gemini-3.5-flash-lite` HTTP `200`, `807ms`; invalid key `503` redacted, missing key `503`).
+- **AI Commentary (`npm run test:commentary`)**: **6/6 passed** (non-blocking simulator returned in `216–740ms` while slow AI took `700ms`; outage safety; innings-transition team preservation).
+- **Ask the Match (`npm run test:ask` + targeted bugfix suite)**: **6/6 passed** (incl. `10/60s` per-IP rate limit) + **8/8 bugfix checks passed** + live Gemini HTTP `200`.
+- **50-Client Socket.IO Load & Latency (`npm run test:ws`)**: **8/8 passed** — `50/50` clients connected in `73–92ms`, `250/250` deliveries received (`type="ball"` & int `seq` valid, `0` missing/duplicates/out-of-order), `broadcast → client` localhost latency `min=1–3ms`, `avg=3.21–7.08ms`, `max=6–12ms` (`250/250` within `1000ms`), manual simulate `50/50` (`max=6–11ms`).
+- **Replay (`npm run test:replay`)**: **7/7 passed** (3/3 consecutive clean runs after removing fixed `400ms` wait).
+- **Multi-origin Express CORS (`testCors.js`)**: **3/3 passed**.
 - **Frontend, M7 Accessibility & Bonus Voice Ask (`client/`)**:
   - `npm run test:a11y`: **10/10 passed**
   - `npm run test:speech`: **3/3 passed**
