@@ -41,44 +41,52 @@ const startServer = async () => {
   setCommentaryBroadcastHandler(broadcastCommentary);
   setCommentaryHandler(enqueueCommentaryJob);
 
-  const connected = await connectDB();
+  try {
+    await connectDB();
 
-  if (connected) {
+    const demoMatch = await initDemoMatch();
+    console.log(`Demo match ready: ${demoMatch._id} (${demoMatch.title})`);
+
     try {
-      const demoMatch = await initDemoMatch();
-      console.log(`Demo match ready: ${demoMatch._id} (${demoMatch.title})`);
-      try {
-        const recovery = await scorePendingCompletedOvers(demoMatch._id);
-        if (recovery.totalScored > 0) {
-          console.log(
-            `Recovered ${recovery.totalScored} pending prediction(s) across ${recovery.checkedOvers} over(s)`
-          );
-        }
-      } catch (recoveryError) {
-        console.error(`Prediction recovery error: ${recoveryError.message}`);
-      }
-      const simResult = startDemoSimulator();
-      if (simResult.started) {
-        console.log(`Demo simulator started (interval: ${simResult.status.intervalMs}ms)`);
-      }
-      const workerResult = startCommentaryWorker();
-      if (workerResult.started) {
+      const recovery = await scorePendingCompletedOvers(demoMatch._id);
+      if (recovery.totalScored > 0) {
         console.log(
-          `Commentary queue worker started (poll: ${workerResult.status.pollIntervalMs}ms, maxRpm: ${workerResult.status.maxRpm})`
+          `Recovered ${recovery.totalScored} pending prediction(s) across ${recovery.checkedOvers} over(s)`
         );
       }
-    } catch (error) {
-      console.error(`Failed to initialize demo match: ${error.message}`);
+    } catch (recoveryError) {
+      console.error(`Prediction recovery error: ${recoveryError.message}`);
     }
+
+    const simResult = startDemoSimulator();
+    if (simResult.started) {
+      console.log(`Demo simulator started (interval: ${simResult.status.intervalMs}ms)`);
+    }
+
+    const workerResult = startCommentaryWorker();
+    if (workerResult.started) {
+      console.log(
+        `Commentary queue worker started (poll: ${workerResult.status.pollIntervalMs}ms, maxRpm: ${workerResult.status.maxRpm})`
+      );
+    }
+  } catch (error) {
+    console.error(`Fatal startup error: ${error.message}`);
+    stopDemoSimulator();
+    stopCommentaryWorker();
+    await closeSocketServer();
+    process.exit(1);
   }
 
-  server.listen(PORT, () => {
-    console.log(`Server listening on http://localhost:${PORT} (Socket.IO path: /ws)`);
+  server.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server listening on port ${PORT} (Socket.IO path: /ws)`);
   });
 
-  server.on("error", (error) => {
+  server.on("error", async (error) => {
     console.error(`Server error: ${error.message}`);
     stopDemoSimulator();
+    stopCommentaryWorker();
+    await closeSocketServer();
+    process.exit(1);
   });
 
   const shutdown = async () => {
@@ -92,4 +100,7 @@ const startServer = async () => {
   process.once("SIGTERM", shutdown);
 };
 
-startServer();
+startServer().catch((error) => {
+  console.error(`Unhandled startup error: ${error.message}`);
+  process.exit(1);
+});

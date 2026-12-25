@@ -20,26 +20,25 @@ const connectWithUri = async (mongoUri) => {
 const connectDB = async () => {
   const mongoUri = process.env.MONGO_URI;
 
-  if (!mongoUri) {
-    console.warn("MONGO_URI is not set in environment variables. Skipping MongoDB connection.");
-    return false;
+  if (!mongoUri || !mongoUri.trim()) {
+    throw new Error("MONGO_URI is not set in environment variables.");
   }
 
   try {
-    return await connectWithUri(mongoUri);
+    return await connectWithUri(mongoUri.trim());
   } catch (error) {
-    if (mongoUri.startsWith("mongodb+srv://") && isSrvDnsError(error)) {
+    if (mongoUri.trim().startsWith("mongodb+srv://") && isSrvDnsError(error)) {
       try {
         dns.setServers(["8.8.8.8", "1.1.1.1"]);
-        return await connectWithUri(mongoUri);
+        return await connectWithUri(mongoUri.trim());
       } catch (retryError) {
-        console.error(`MongoDB connection failed: ${retryError.message}`);
-        return false;
+        console.error(`MongoDB connection failed after DNS retry: ${retryError.message}`);
+        throw retryError;
       }
     }
 
     console.error(`MongoDB connection failed: ${error.message}`);
-    return false;
+    throw error;
   }
 };
 
